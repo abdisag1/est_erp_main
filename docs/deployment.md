@@ -1,0 +1,61 @@
+# Deploying EverSpark ERP
+
+Stack: GitHub (`abdisag1/est_erp_main`) → Vercel (hosting) + Supabase (database, auth, storage) + Google Drive (Finance shared drive) + Telegram (finance bot).
+
+Do the steps in order. Steps 1–3 are enough for a working app; 4 and 5 switch on Drive filing and Telegram.
+
+## 1. Supabase
+
+1. Create a project at [supabase.com](https://supabase.com) (region closest to Addis Ababa, e.g. `eu-central-1`).
+2. Open **SQL Editor** and run each file in `supabase/migrations/` **in order**:
+   1. `0000_base_schema.sql` — profiles, leads, tasks, projects, KPIs, social, communication, leave, notifications
+   2. `0001_finance_phase1.sql` — payment requests, documents, audit log, vendors, chart of accounts
+   3. `0002_telegram_intake.sql` — Telegram account linking
+   4. `0003_phase1_foundation.sql` — line managers, Finance Drive folder map
+
+   (With the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.)
+3. **Authentication → URL Configuration**: set *Site URL* to the production URL (e.g. `https://est-erp-main.vercel.app`) and add `https://*.vercel.app/**` and `http://localhost:3000/**` to *Redirect URLs*.
+4. **Project Settings → API**: copy the URL, the `anon` key and the `service_role` key for step 2.
+
+The **first person to sign up becomes an active admin** automatically. Everyone after that lands on the pending page until an admin approves them in **Settings → Team**.
+
+## 2. Vercel
+
+1. [vercel.com/new](https://vercel.com/new) → import `abdisag1/est_erp_main`. Framework: Next.js (detected). No build settings to change.
+2. Add the environment variables from `.env.example` for **Production** and **Preview**. Minimum to boot:
+   `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_APP_URL`.
+3. Deploy. Every push to `main` redeploys production; every pull request gets a preview URL.
+4. Put the final production URL back into Supabase (step 1.3) and into `NEXT_PUBLIC_SITE_URL` / `NEXT_PUBLIC_APP_URL`, then redeploy.
+
+## 3. Smoke test (Phase 1 gate)
+
+Sign up as the first user (becomes admin), then check each carried-over module loads and saves:
+Dashboard, Sales Funnel, Tasks (create a project + task), KPIs, Social (draft), Communication, Calendar, Leave (request + approve), Settings (approve a second test user, set a line manager).
+
+## 4. Google Drive (Finance shared drive)
+
+1. In [Google Cloud Console](https://console.cloud.google.com): create (or pick) a project → **APIs & Services → Enable APIs** → enable **Google Drive API**.
+2. **IAM & Admin → Service Accounts → Create**, e.g. `evsp-erp-drive`. No roles needed. Open it → **Keys → Add key → JSON** and download the file.
+3. In Google Drive, open the Finance shared drive → **Manage members** → add the service account's email as **Content Manager**.
+4. In Vercel, set `GOOGLE_SERVICE_ACCOUNT_JSON` to the key file's contents (or its base64: `base64 -w0 key.json`). Redeploy.
+5. In the app: **Settings → Team** shows "Connected to …" when it works.
+
+Folder IDs live in the `drive_folders` table (seeded in `0003`), so a folder can be repointed without a deploy.
+
+Never commit the key file. `.env*` files are git-ignored.
+
+## 5. Telegram
+
+See [telegram.md](./telegram.md): create the bot with BotFather, set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`, redeploy, then register the webhook as an admin with `POST /api/telegram/set-webhook`.
+
+## Roles
+
+| Role | Value in `profiles.role` |
+| --- | --- |
+| General Manager | `admin` |
+| Admin and Finance Manager | `finance_manager` |
+| Finance officer / accountant | `finance` |
+| Operations staff | `operations` |
+| Sales and marketing | `sales_marketing` |
+
+Line managers are any user with **Is a line manager** ticked in Settings → Team; each person can have one line manager.
