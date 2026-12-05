@@ -22,7 +22,7 @@ export async function GET(_request: NextRequest, ctx: RouteContext<'/api/finance
 
   if (error || !request) return NextResponse.json({ error: 'Payment request not found' }, { status: 404 })
 
-  const [{ data: events }, { data: documents }] = await Promise.all([
+  const [{ data: events }, { data: documents }, { data: receipts }, { data: declarations }] = await Promise.all([
     supabase
       .from('payment_events')
       .select('*, actor:profiles!payment_events_actor_id_fkey(id, name)')
@@ -33,11 +33,27 @@ export async function GET(_request: NextRequest, ctx: RouteContext<'/api/finance
       .select('*, uploader:profiles!payment_documents_uploaded_by_fkey(id, name)')
       .eq('payment_request_id', id)
       .order('created_at', { ascending: true }),
+    supabase
+      .from('supplier_receipts')
+      .select('*')
+      .eq('payment_request_id', id)
+      .order('receipt_date', { ascending: true }),
+    supabase
+      .from('payment_declarations')
+      .select('*, declarer:profiles!payment_declarations_declared_by_fkey(id, name)')
+      .eq('payment_request_id', id)
+      .order('created_at', { ascending: true }),
   ])
 
   const signed = await signDocuments(storageAdmin(), (documents as PaymentDocument[]) ?? [])
 
-  return NextResponse.json({ ...request, events: events ?? [], documents: signed })
+  return NextResponse.json({
+    ...request,
+    events: events ?? [],
+    documents: signed,
+    receipts: receipts ?? [],
+    declarations: declarations ?? [],
+  })
 }
 
 // PATCH — run the action machine (approve|reject|clarify|pay|post|cancel).
@@ -66,6 +82,8 @@ export async function PATCH(request: NextRequest, ctx: RouteContext<'/api/financ
     bpvNumber: body?.bpv_number ?? null,
     bankAdviceRef: body?.bank_advice_ref ?? null,
     paymentMethod: body?.payment_method ?? null,
+    whtReceiptNumber: body?.wht_receipt_number?.trim() || null,
+    transactionRef: body?.transaction_ref?.trim() || null,
   })
 
   if (!result.ok) {

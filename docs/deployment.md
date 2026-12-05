@@ -12,6 +12,7 @@ Do the steps in order. Steps 1–3 are enough for a working app; 4 and 5 switch 
    2. `0001_finance_phase1.sql` — payment requests, documents, audit log, vendors, chart of accounts
    3. `0002_telegram_intake.sql` — Telegram account linking
    4. `0003_phase1_foundation.sql` — line managers, Finance Drive folder map
+   5. `0004_phase2_money_out.sql` — tax settings (VAT 15%, withholding 3%), supplier receipts, payment declarations (max ETB 3,000), Drive filing status, project cost view
 
    (With the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.)
 3. **Authentication → URL Configuration**: set *Site URL* to the production URL (e.g. `https://est-erp-main.vercel.app`) and add `https://*.vercel.app/**` and `http://localhost:3000/**` to *Redirect URLs*.
@@ -41,6 +42,11 @@ Dashboard, Sales Funnel, Tasks (create a project + task), KPIs, Social (draft), 
 5. In the app: **Settings → Team** shows "Connected to …" when it works.
 
 Folder IDs live in the `drive_folders` table (seeded in `0003`), so a folder can be repointed without a deploy.
+
+Every finance upload is stored in Supabase first, then copied to Drive right after the request finishes:
+project receipts, invoices, declarations and bank screenshots go to `Projects & Operations/<project>/YYYY/MM`, everything else to its document-type folder.
+Anything that could not be filed (Drive not set up yet, or an error) is retried by a daily Vercel Cron (`vercel.json`, 03:00 UTC, up to 5 tries).
+6. In Vercel, set `CRON_SECRET` to a long random string (e.g. `openssl rand -hex 32`). Vercel sends it to the cron route automatically.
 
 Never commit the key file. `.env*` files are git-ignored.
 

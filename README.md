@@ -24,7 +24,7 @@ See [docs/deployment.md](docs/deployment.md) — Supabase migrations, Vercel pro
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 1. Foundation | Carried-over modules, base schema as migrations, Finance Manager role, line managers, Drive service account, Vercel + Supabase environments | In progress |
-| 2. Money out | Payments + receipts, payment declarations (max ETB 3,000), withholding, project cost view, Telegram capture | Planned |
+| 1. Foundation | Carried-over modules, base schema as migrations, Finance Manager role, line managers, Drive service account, Vercel + Supabase environments | Done |
+| 2. Money out | Payments + receipts, payment declarations (max ETB 3,000), withholding, project cost view, Telegram capture | In progress |
 | 3. Money in + bank | Sales invoices, collections, bank screenshots, statement import, monthly reconciliation | Planned |
 | 4. VAT and income | Sales and purchase registers, monthly VAT and withholding pack, income summary | Planned |

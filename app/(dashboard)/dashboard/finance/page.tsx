@@ -10,7 +10,7 @@ const LIST_SELECT = `*,
   approver:profiles!payment_requests_approved_by_fkey(id, name),
   payer:profiles!payment_requests_paid_by_fkey(id, name),
   vendor:vendors(id, name),
-  project:projects(id, name),
+  project:projects(id, name, lead_id),
   cost_center:cost_centers(id, code, name)`
 
 export default async function FinancePage() {
@@ -27,24 +27,27 @@ export default async function FinancePage() {
     { data: vendors },
     { data: costCenters },
     { data: accounts },
+    { data: people },
   ] = await Promise.all([
     supabase.from('payment_requests').select(LIST_SELECT).order('created_at', { ascending: false }),
-    supabase.from('projects').select('id, name').eq('status', 'active').order('name'),
+    supabase.from('projects').select('id, name, lead_id').eq('status', 'active').order('name'),
     supabase.from('vendors').select('*').order('name'),
     supabase.from('cost_centers').select('*').order('code'),
     supabase.from('chart_of_accounts').select('*').order('code'),
+    supabase.from('profiles').select('id, name').eq('status', 'active').order('name'),
   ])
 
   return (
     <div>
       <Header
         title="Finance"
-        description="Request, approve and settle payments — with a full audit trail and receipt enforcement"
+        description="Request, approve and settle payments, match receipts, declare small payments and track project spend"
       />
       <FinanceModule
         currentUser={{ id: user.id, name: profile?.name ?? 'You', role }}
         initialRequests={(requests as PaymentRequest[]) ?? []}
-        projects={(projects as { id: string; name: string }[]) ?? []}
+        projects={(projects as { id: string; name: string; lead_id: string | null }[]) ?? []}
+        people={(people as { id: string; name: string }[]) ?? []}
         vendors={(vendors as Vendor[]) ?? []}
         costCenters={(costCenters as CostCenter[]) ?? []}
         accounts={(accounts as ChartAccount[]) ?? []}

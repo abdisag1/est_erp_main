@@ -1,6 +1,6 @@
 import { cn } from '@/lib/utils'
-import type { PaymentStatus } from '@/types/finance'
-import { PAYMENT_STATUS_LABELS } from '@/types/finance'
+import type { PaymentStatus, ReceiptStatus, DeclarationStatus } from '@/types/finance'
+import { PAYMENT_STATUS_LABELS, RECEIPT_STATUS_LABELS, DECLARATION_STATUS_LABELS } from '@/types/finance'
 
 export function formatMoney(amount: number, currency = 'ETB'): string {
   const n = Number(amount).toLocaleString('en-US', {
@@ -26,6 +26,36 @@ export function StatusBadge({ status }: { status: PaymentStatus }) {
   return (
     <span className={cn('inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium', STATUS_STYLE[status])}>
       {PAYMENT_STATUS_LABELS[status]}
+    </span>
+  )
+}
+
+const RECEIPT_STYLE: Record<ReceiptStatus, string> = {
+  pending: 'bg-amber-50 text-amber-700',
+  matched: 'bg-green-50 text-green-700',
+  declared: 'bg-sky-50 text-sky-700',
+  declared_rejected: 'bg-red-50 text-red-700',
+}
+
+export function ReceiptBadge({ status }: { status: ReceiptStatus }) {
+  return (
+    <span className={cn('inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium', RECEIPT_STYLE[status])}>
+      {RECEIPT_STATUS_LABELS[status]}
+    </span>
+  )
+}
+
+const DECLARATION_STYLE: Record<DeclarationStatus, string> = {
+  submitted: 'bg-amber-100 text-amber-700',
+  lead_approved: 'bg-blue-100 text-blue-700',
+  accepted: 'bg-green-100 text-green-700',
+  rejected: 'bg-red-100 text-red-700',
+}
+
+export function DeclarationBadge({ status }: { status: DeclarationStatus }) {
+  return (
+    <span className={cn('inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium', DECLARATION_STYLE[status])}>
+      {DECLARATION_STATUS_LABELS[status]}
     </span>
   )
 }

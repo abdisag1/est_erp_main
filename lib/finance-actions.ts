@@ -19,6 +19,8 @@ import {
   notifyApproversTelegram,
   sendStatusUpdateTelegram,
 } from '@/lib/telegram/notify'
+import { after } from 'next/server'
+import { fileDocument } from '@/lib/finance-drive'
 
 export function financeAdminClient(): SupabaseClient {
   return createAdmin(
@@ -32,7 +34,7 @@ export const PR_SELECT = `*,
   approver:profiles!payment_requests_approved_by_fkey(id, name),
   payer:profiles!payment_requests_paid_by_fkey(id, name),
   vendor:vendors(*),
-  project:projects(id, name),
+  project:projects(id, name, lead_id),
   cost_center:cost_centers(id, code, name)`
 
 export function formatETB(amount: number, currency = 'ETB'): string {
@@ -63,7 +65,7 @@ async function logEvent(
   })
 }
 
-async function notifyInApp(
+export async function notifyInApp(
   admin: SupabaseClient,
   userIds: string[],
   title: string,
@@ -157,6 +159,10 @@ export interface CreatePaymentRequestInput {
   paymentMethod?: PaymentMethod | null
   isProjectRelated?: boolean
   sourceChannel?: SourceChannel
+  /** goods | service — decides withholding (3% over the thresholds in tax_settings) */
+  supplyType?: 'goods' | 'service' | null
+  /** VAT included in `amount` (0 when the supplier is not VAT-registered) */
+  vatAmount?: number | null
 }
 
 export async function createPaymentRequest(
@@ -180,7 +186,10 @@ export async function createPaymentRequest(
       payment_method: input.paymentMethod ?? null,
       is_project_related: input.isProjectRelated ?? !!input.projectId,
       source_channel: input.sourceChannel || 'web',
-      // reference / requires_check / current_approver_role set by DB trigger
+      supply_type: input.supplyType ?? null,
+      vat_amount: input.vatAmount && input.vatAmount > 0 ? input.vatAmount : 0,
+      // reference / requires_check / current_approver_role set by DB trigger;
+      // amount_before_vat / wht_amount / net_payable by the tax trigger
     })
     .select(PR_SELECT)
     .single()
@@ -201,18 +210,33 @@ export async function attachDocument(input: {
   url: string
   fileName: string
   uploadedBy: string
-}): Promise<void> {
+  mimeType?: string | null
+}): Promise<string> {
   const admin = financeAdminClient()
-  const { error } = await admin.from('payment_documents').insert({
+  const { data, error } = await admin.from('payment_documents').insert({
     payment_request_id: input.requestId,
     kind: input.kind,
     url: input.url,
     file_name: input.fileName,
     uploaded_by: input.uploadedBy,
-  })
+    mime_type: input.mimeType ?? null,
+  }).select('id').single()
   if (error) throw new Error(error.message)
   await logEvent(admin, input.requestId, input.uploadedBy, 'document', null, null,
     `Attached ${input.kind}: ${input.fileName}`)
+  scheduleDriveFiling(admin, data.id)
+  return data.id
+}
+
+/** Copy a document to Google Drive after the response is sent (best effort). */
+export function scheduleDriveFiling(admin: SupabaseClient, documentId: string) {
+  const job = () => fileDocument(admin, documentId)
+  try {
+    after(job)
+  } catch {
+    // Outside a request scope (scripts/tests): run now, ignore failures.
+    void job().catch(() => {})
+  }
 }
 
 type PaymentDocKind = import('@/types/finance').DocumentKind
@@ -227,6 +251,8 @@ export interface PerformActionInput {
   bpvNumber?: string | null
   bankAdviceRef?: string | null
   paymentMethod?: PaymentMethod | null
+  whtReceiptNumber?: string | null
+  transactionRef?: string | null
 }
 
 export interface ActionResult {
@@ -276,6 +302,9 @@ function checkGuards(pr: PaymentRequest, input: PerformActionInput): ActionResul
       }
       if (pr.requires_check && !input.bpvNumber?.trim()) {
         return fail(400, 'A BPV / check number is required for this payment (amount over 30,000 ETB).')
+      }
+      if (Number(pr.wht_amount) > 0 && !(input.whtReceiptNumber?.trim() || pr.wht_receipt_number)) {
+        return fail(400, `This payment withholds ${formatETB(pr.wht_amount)}: enter the withholding receipt number.`)
       }
       return null
     }
@@ -339,6 +368,8 @@ export async function performAction(input: PerformActionInput): Promise<ActionRe
         bpv_number: input.bpvNumber?.trim() || pr.bpv_number,
         bank_advice_ref: input.bankAdviceRef?.trim() || pr.bank_advice_ref,
         payment_method: input.paymentMethod || pr.payment_method,
+        wht_receipt_number: input.whtReceiptNumber?.trim() || pr.wht_receipt_number,
+        transaction_ref: input.transactionRef?.trim() || pr.transaction_ref,
       }
       note = note || `Settled${patch.bpv_number ? ` · BPV ${patch.bpv_number}` : ''}`
       break
@@ -359,8 +390,13 @@ export async function performAction(input: PerformActionInput): Promise<ActionRe
     .select(PR_SELECT)
     .single()
 
-  // The receipt-before-paid DB gate raises here if no settlement document exists.
-  if (error) return fail(400, error.message)
+  // The receipt-before-paid and withholding DB gates raise here.
+  if (error) {
+    if (error.message.includes('payment_requests_transaction_ref_uniq')) {
+      return fail(409, 'That bank transfer reference is already recorded on another payment.')
+    }
+    return fail(400, error.message)
+  }
   const result = updated as PaymentRequest
 
   await logEvent(admin, pr.id, input.actorId, input.action, pr.status, result.status, note)

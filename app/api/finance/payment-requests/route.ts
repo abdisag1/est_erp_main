@@ -31,6 +31,11 @@ export async function POST(request: NextRequest) {
   if (!amount || amount <= 0) {
     return NextResponse.json({ error: 'Amount must be greater than zero' }, { status: 400 })
   }
+  const vatAmount = body.vat_amount == null || body.vat_amount === '' ? 0 : Number(body.vat_amount)
+  if (!Number.isFinite(vatAmount) || vatAmount < 0 || vatAmount >= amount) {
+    return NextResponse.json({ error: 'VAT must be zero or more and less than the amount' }, { status: 400 })
+  }
+  const supplyType = body.supply_type === 'goods' || body.supply_type === 'service' ? body.supply_type : null
   if (!body.purpose?.trim()) {
     return NextResponse.json({ error: 'Purpose is required' }, { status: 400 })
   }
@@ -48,6 +53,8 @@ export async function POST(request: NextRequest) {
       paymentMethod: body.payment_method ?? null,
       isProjectRelated: body.is_project_related ?? !!body.project_id,
       sourceChannel: 'web',
+      supplyType,
+      vatAmount,
     })
     return NextResponse.json(pr, { status: 201 })
   } catch (e) {

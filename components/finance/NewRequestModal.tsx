@@ -9,9 +9,9 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { formatMoney } from '@/components/finance/shared'
 import {
-  DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS,
+  DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS, computeWithholding,
   type PaymentRequest, type Vendor, type CostCenter, type ChartAccount,
-  type DocumentKind, type PaymentMethod, type AccountClass,
+  type DocumentKind, type PaymentMethod, type AccountClass, type SupplyType,
 } from '@/types/finance'
 
 const CLASS_ORDER: AccountClass[] = ['expense', 'asset', 'liability', 'revenue', 'equity']
@@ -38,12 +38,20 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
   const [coaCode, setCoaCode] = useState('')
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('')
   const [vendorId, setVendorId] = useState('')
+  const [supplyType, setSupplyType] = useState<SupplyType | ''>('')
+  const [hasVat, setHasVat] = useState(false)
+  const [vatAmount, setVatAmount] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [docKind, setDocKind] = useState<DocumentKind>('proforma')
   const [submitting, setSubmitting] = useState(false)
 
   const amountNum = Number(amount)
   const requiresCheck = useMemo(() => amountNum > 30000, [amountNum])
+  const vatNum = hasVat ? Number(vatAmount) || 0 : 0
+  const tax = useMemo(
+    () => computeWithholding(amountNum || 0, vatNum, supplyType || null),
+    [amountNum, vatNum, supplyType]
+  )
 
   const accountsByClass = useMemo(() => {
     const map = new Map<AccountClass, ChartAccount[]>()
@@ -58,12 +66,14 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
   function reset() {
     setAmount(''); setPurpose(''); setProjectId(''); setCostCenterId('')
     setCoaCode(''); setPaymentMethod(''); setVendorId(''); setFile(null); setDocKind('proforma')
+    setSupplyType(''); setHasVat(false); setVatAmount('')
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     if (!amountNum || amountNum <= 0) { toast.error('Enter a valid amount'); return }
     if (!purpose.trim()) { toast.error('Describe the purpose of this payment'); return }
+    if (vatNum < 0 || vatNum >= amountNum) { toast.error('VAT must be less than the amount'); return }
     setSubmitting(true)
     try {
       const res = await fetch('/api/finance/payment-requests', {
@@ -78,6 +88,8 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
           payment_method: paymentMethod || null,
           vendor_id: vendorId || null,
           is_project_related: !!projectId,
+          supply_type: supplyType || null,
+          vat_amount: vatNum,
         }),
       })
       if (!res.ok) {
@@ -93,11 +105,11 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
         fd.append('request_id', pr.id)
         const up = await fetch('/api/finance/payment-requests/upload', { method: 'POST', body: fd })
         if (up.ok) {
-          const { path } = await up.json()
+          const { path, mime_type } = await up.json()
           await fetch(`/api/finance/payment-requests/${pr.id}/documents`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ kind: docKind, url: path, file_name: file.name }),
+            body: JSON.stringify({ kind: docKind, url: path, file_name: file.name, mime_type }),
           })
         } else {
           toast.error('Request created, but the document failed to upload')
@@ -139,6 +151,30 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
             <option value="">— Select —</option>
             {Object.entries(PAYMENT_METHOD_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </Select>
+        </div>
+
+        {/* Tax: decides withholding (3% on services over 10,000 / goods over 20,000, before VAT) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Select label="Goods or service" value={supplyType} onChange={(e) => setSupplyType(e.target.value as SupplyType | '')}>
+            <option value="">— Not a supplier payment —</option>
+            <option value="goods">Goods</option>
+            <option value="service">Service</option>
+          </Select>
+          <div>
+            <label className="flex items-center gap-2 text-sm font-medium text-slate-700 mb-1">
+              <input type="checkbox" checked={hasVat} onChange={(e) => {
+                setHasVat(e.target.checked)
+                if (e.target.checked && !vatAmount && amountNum > 0) {
+                  setVatAmount((Math.round((amountNum * 15 / 115) * 100) / 100).toFixed(2))
+                }
+              }} />
+              Amount includes VAT
+            </label>
+            {hasVat && (
+              <Input type="number" min="0" step="0.01" value={vatAmount}
+                onChange={(e) => setVatAmount(e.target.value)} placeholder="VAT amount" />
+            )}
+          </div>
         </div>
 
         <Textarea
@@ -208,6 +244,16 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
         {amountNum > 0 && (
           <div className="text-xs text-slate-500 bg-slate-50 rounded-lg px-3 py-2">
             Requesting <strong>{formatMoney(amountNum)}</strong>. This will be routed to the correct approver automatically.
+            {supplyType && (
+              <div className="mt-1.5 grid grid-cols-3 gap-2 text-slate-600">
+                <span>Before VAT: <strong>{formatMoney(tax.base)}</strong></span>
+                <span>Withholding 3%: <strong className={tax.wht > 0 ? 'text-amber-700' : ''}>{formatMoney(tax.wht)}</strong></span>
+                <span>Pay supplier: <strong>{formatMoney(tax.net)}</strong></span>
+              </div>
+            )}
+            {tax.wht > 0 && (
+              <p className="mt-1 text-amber-700">Withholding applies: finance must enter the withholding receipt number when paying.</p>
+            )}
           </div>
         )}
 

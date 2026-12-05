@@ -4,7 +4,9 @@ import { useState, useMemo } from 'react'
 import { format } from 'date-fns'
 import { Plus, Clock, Banknote, CheckCircle2, Wallet } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { StatusBadge, formatMoney } from '@/components/finance/shared'
+import { StatusBadge, ReceiptBadge, formatMoney } from '@/components/finance/shared'
+import { DeclarationsPanel } from '@/components/finance/DeclarationsPanel'
+import { ProjectCostsPanel } from '@/components/finance/ProjectCostsPanel'
 import { NewRequestModal } from '@/components/finance/NewRequestModal'
 import { PaymentDetailModal } from '@/components/finance/PaymentDetailModal'
 import type {
@@ -14,16 +16,17 @@ import type {
 interface Props {
   currentUser: { id: string; name: string; role: string }
   initialRequests: PaymentRequest[]
-  projects: { id: string; name: string }[]
+  projects: { id: string; name: string; lead_id?: string | null }[]
+  people: { id: string; name: string }[]
   vendors: Vendor[]
   costCenters: CostCenter[]
   accounts: ChartAccount[]
 }
 
-type TabKey = 'approval' | 'all' | 'mine'
+type TabKey = 'approval' | 'all' | 'mine' | 'declarations' | 'costs'
 const OPEN_STATUSES: PaymentStatus[] = ['submitted', 'clarification', 'approved', 'processing']
 
-export function FinanceModule({ currentUser, initialRequests, projects, vendors, costCenters, accounts }: Props) {
+export function FinanceModule({ currentUser, initialRequests, projects, people, vendors, costCenters, accounts }: Props) {
   const [requests, setRequests] = useState<PaymentRequest[]>(initialRequests)
   const [newOpen, setNewOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -47,8 +50,13 @@ export function FinanceModule({ currentUser, initialRequests, projects, vendors,
         { key: 'approval', label: 'Needs my approval', count: myApprovals.length },
         { key: 'all', label: 'All', count: requests.length },
         { key: 'mine', label: 'Mine', count: mine.length },
+        { key: 'declarations', label: 'Declarations' },
+        { key: 'costs', label: 'Project costs' },
       ]
-    : [{ key: 'mine', label: 'My requests', count: mine.length }]
+    : [
+        { key: 'mine', label: 'My requests', count: mine.length },
+        { key: 'declarations', label: 'Declarations' },
+      ]
 
   const visible = tab === 'approval' ? myApprovals : tab === 'mine' ? mine : requests
 
@@ -119,7 +127,17 @@ export function FinanceModule({ currentUser, initialRequests, projects, vendors,
         </button>
       </div>
 
+      {tab === 'declarations' && <DeclarationsPanel currentUser={currentUser} projects={projects} />}
+      {tab === 'costs' && (
+        <ProjectCostsPanel
+          currentUser={currentUser}
+          people={people}
+          projectLeads={Object.fromEntries(projects.map((p) => [p.id, p.lead_id ?? null]))}
+        />
+      )}
+
       {/* List */}
+      {!['declarations', 'costs'].includes(tab) && (
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="divide-y divide-slate-100">
           {visible.length === 0 && (
@@ -135,6 +153,10 @@ export function FinanceModule({ currentUser, initialRequests, projects, vendors,
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-slate-900">{formatMoney(r.amount, r.currency)}</span>
                   <StatusBadge status={r.status} />
+                  {['paid', 'posted'].includes(r.status) && r.receipt_status && r.receipt_status !== 'matched' && (
+                    <ReceiptBadge status={r.receipt_status} />
+                  )}
+                  {Number(r.wht_amount) > 0 && <span className="text-xs text-slate-500">WHT {formatMoney(Number(r.wht_amount))}</span>}
                   {r.requires_check && <span className="text-xs text-amber-600">check</span>}
                   {r.source_channel === 'telegram' && <span className="text-xs text-sky-600">telegram</span>}
                 </div>
@@ -152,6 +174,7 @@ export function FinanceModule({ currentUser, initialRequests, projects, vendors,
           ))}
         </div>
       </div>
+      )}
 
       <NewRequestModal
         open={newOpen}
@@ -166,6 +189,7 @@ export function FinanceModule({ currentUser, initialRequests, projects, vendors,
       <PaymentDetailModal
         requestId={selectedId}
         currentUser={currentUser}
+        projects={projects}
         onClose={() => setSelectedId(null)}
         onUpdated={onUpdated}
       />

@@ -5,31 +5,34 @@ import { format } from 'date-fns'
 import { toast } from 'sonner'
 import {
   CheckCircle2, XCircle, HelpCircle, Banknote, BookCheck, Ban,
-  Upload, FileText, ExternalLink, Clock, AlertTriangle,
+  Upload, FileText, ExternalLink, Clock, AlertTriangle, HardDrive, Receipt, FilePen,
 } from 'lucide-react'
 import { Modal } from '@/components/ui/modal'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea, Select } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
-import { StatusBadge, formatMoney } from '@/components/finance/shared'
+import { StatusBadge, ReceiptBadge, DeclarationBadge, formatMoney } from '@/components/finance/shared'
+import { DeclarationModal } from '@/components/finance/DeclarationModal'
 import {
   DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS,
   type PaymentRequest, type PaymentDocument, type PaymentEvent,
-  type DocumentKind, type PaymentMethod,
+  type DocumentKind, type PaymentMethod, type SupplierReceipt, type PaymentDeclaration,
 } from '@/types/finance'
 
-const SETTLEMENT_KINDS: DocumentKind[] = ['receipt', 'invoice', 'bpv', 'bank_advice']
+const SETTLEMENT_KINDS: DocumentKind[] = ['receipt', 'invoice', 'bpv', 'bank_advice', 'bank_screenshot']
+const FINANCE_ROLES = ['finance', 'finance_manager', 'admin']
 
 interface Props {
   requestId: string | null
   currentUser: { id: string; role: string }
+  projects: { id: string; name: string }[]
   onClose: () => void
   onUpdated: (pr: PaymentRequest) => void
 }
 
 type Mode = null | 'reject' | 'clarify' | 'pay'
 
-export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated }: Props) {
+export function PaymentDetailModal({ requestId, currentUser, projects, onClose, onUpdated }: Props) {
   const [detail, setDetail] = useState<PaymentRequest | null>(null)
   const [busy, setBusy] = useState(false)
   const [mode, setMode] = useState<Mode>(null)
@@ -39,6 +42,9 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
   const [bpv, setBpv] = useState('')
   const [bankAdvice, setBankAdvice] = useState('')
   const [payMethod, setPayMethod] = useState<PaymentMethod | ''>('')
+  const [whtReceipt, setWhtReceipt] = useState('')
+  const [txRef, setTxRef] = useState('')
+  const [declareOpen, setDeclareOpen] = useState(false)
 
   // Document upload
   const [file, setFile] = useState<File | null>(null)
@@ -62,6 +68,7 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
         if (cancelled) return
         setDetail(d)
         setMode(null); setReason(''); setBpv(''); setBankAdvice(''); setPayMethod(''); setFile(null); setDocKind('receipt')
+        setWhtReceipt(''); setTxRef('')
       })
       .catch(() => { if (!cancelled) toast.error('Failed to load request') })
     return () => { cancelled = true }
@@ -69,6 +76,8 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
 
   const documents = (detail?.documents ?? []) as PaymentDocument[]
   const events = (detail?.events ?? []) as PaymentEvent[]
+  const receipts = (detail?.receipts ?? []) as SupplierReceipt[]
+  const declarations = (detail?.declarations ?? []) as PaymentDeclaration[]
   const hasSettlementDoc = documents.some((d) => SETTLEMENT_KINDS.includes(d.kind))
 
   if (!requestId) return null
@@ -83,6 +92,9 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
   const showClarify = detail && detail.status === 'submitted' && isApproverForThis && !isRequester
   const showPay = detail && ['approved', 'processing'].includes(detail.status) && canApprove && detail.approved_by !== currentUser.id
   const showPost = detail && detail.status === 'paid' && canApprove
+  const canAddReceipts = detail && (isRequester || FINANCE_ROLES.includes(currentUser.role))
+    && ['approved', 'processing', 'paid', 'posted'].includes(detail.status)
+  const wht = Number(detail?.wht_amount ?? 0)
   const showCancel = detail && ['draft', 'submitted', 'clarification'].includes(detail.status) && (isRequester || currentUser.role === 'admin')
 
   async function runAction(action: string, extra: Record<string, unknown> = {}) {
@@ -97,7 +109,7 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data?.error ?? 'Action failed')
       onUpdated(data as PaymentRequest)
-      setMode(null); setReason(''); setBpv(''); setBankAdvice(''); setPayMethod('')
+      setMode(null); setReason(''); setBpv(''); setBankAdvice(''); setPayMethod(''); setWhtReceipt(''); setTxRef('')
       await refresh(detail.id) // refresh events + status
       toast.success('Done')
     } catch (err) {
@@ -117,7 +129,11 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
   }
   function confirmPay() {
     if (detail?.requires_check && !bpv.trim()) { toast.error('A BPV / check number is required'); return }
-    runAction('pay', { bpv_number: bpv || null, bank_advice_ref: bankAdvice || null, payment_method: payMethod || null })
+    if (wht > 0 && !whtReceipt.trim()) { toast.error('Enter the withholding receipt number'); return }
+    runAction('pay', {
+      bpv_number: bpv || null, bank_advice_ref: bankAdvice || null, payment_method: payMethod || null,
+      wht_receipt_number: whtReceipt || null, transaction_ref: txRef || null,
+    })
   }
 
   async function uploadDoc() {
@@ -129,11 +145,11 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
       fd.append('request_id', detail.id)
       const up = await fetch('/api/finance/payment-requests/upload', { method: 'POST', body: fd })
       if (!up.ok) throw new Error('Upload failed')
-      const { path } = await up.json()
+      const { path, mime_type } = await up.json()
       const att = await fetch(`/api/finance/payment-requests/${detail.id}/documents`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: docKind, url: path, file_name: file.name }),
+        body: JSON.stringify({ kind: docKind, url: path, file_name: file.name, mime_type }),
       })
       if (!att.ok) { const b = await att.json().catch(() => ({})); throw new Error(b?.error ?? 'Attach failed') }
       setFile(null)
@@ -163,6 +179,7 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
                     <AlertTriangle className="w-3 h-3" /> Check required
                   </span>
                 )}
+                {['paid', 'posted'].includes(detail.status) && <ReceiptBadge status={detail.receipt_status} />}
                 {detail.source_channel === 'telegram' && (
                   <span className="text-xs px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-medium">via Telegram</span>
                 )}
@@ -184,7 +201,19 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
             {detail.payer?.name && <Meta label="Paid by" value={detail.payer.name} />}
             {detail.bpv_number && <Meta label="BPV #" value={detail.bpv_number} />}
             {detail.bank_advice_ref && <Meta label="Bank advice" value={detail.bank_advice_ref} />}
+            {detail.transaction_ref && <Meta label="Bank transfer ref" value={detail.transaction_ref} />}
           </div>
+
+          {/* Tax */}
+          {(detail.supply_type || Number(detail.vat_amount) > 0) && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-slate-50 rounded-lg px-3 py-2.5">
+              <Meta label="Supply" value={detail.supply_type ?? '—'} />
+              <Meta label="VAT" value={formatMoney(Number(detail.vat_amount ?? 0), detail.currency)} />
+              <Meta label="Withholding 3%" value={formatMoney(wht, detail.currency)} />
+              <Meta label="Net to supplier" value={formatMoney(Number(detail.net_payable ?? detail.amount), detail.currency)} />
+              {detail.wht_receipt_number && <Meta label="WHT receipt #" value={detail.wht_receipt_number} />}
+            </div>
+          )}
 
           {detail.rejected_reason && detail.status === 'rejected' && (
             <div className="text-xs bg-red-50 text-red-700 rounded-lg px-3 py-2">
@@ -209,6 +238,7 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
                   <FileText className="w-4 h-4 text-slate-400 shrink-0" />
                   <span className="flex-1 min-w-0 truncate font-medium text-slate-700">{d.file_name}</span>
                   <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500">{DOCUMENT_KIND_LABELS[d.kind]}</span>
+                  <DriveMark doc={d} />
                   <ExternalLink className="w-3 h-3 text-slate-400" />
                 </a>
               ))}
@@ -242,6 +272,20 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
             </div>
           </section>
 
+          {/* Receipts and declarations */}
+          {(canAddReceipts || receipts.length > 0 || declarations.length > 0) && (
+            <ReceiptsSection
+              requestId={detail.id}
+              receipts={receipts}
+              declarations={declarations}
+              canAdd={!!canAddReceipts}
+              defaultSupplier={detail.vendor?.name ?? ''}
+              defaultTin={detail.vendor?.tin ?? ''}
+              onChanged={() => refresh(detail.id)}
+              onDeclare={() => setDeclareOpen(true)}
+            />
+          )}
+
           {/* Action inputs */}
           {mode === 'reject' && (
             <ReasonBox label="Reason for rejection" value={reason} onChange={setReason} onCancel={() => setMode(null)} onConfirm={confirmReject} busy={busy} confirmLabel="Confirm rejection" />
@@ -254,13 +298,22 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
               {!hasSettlementDoc && (
                 <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2 flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  Attach a receipt, invoice, BPV or bank advice above before marking as paid.
+                  Attach a receipt, invoice, BPV, bank advice or bank transfer screenshot above before marking as paid.
                 </p>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Input label={`BPV / check number${detail.requires_check ? ' *' : ''}`} value={bpv} onChange={(e) => setBpv(e.target.value)} placeholder="BPV-…" />
                 <Input label="Bank advice ref" value={bankAdvice} onChange={(e) => setBankAdvice(e.target.value)} placeholder="Optional" />
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input label="Bank transfer reference" value={txRef} onChange={(e) => setTxRef(e.target.value)} placeholder="FT… from the screenshot" />
+                {wht > 0 && (
+                  <Input label={`Withholding receipt # (${formatMoney(wht)}) *`} value={whtReceipt} onChange={(e) => setWhtReceipt(e.target.value)} />
+                )}
+              </div>
+              {wht > 0 && (
+                <p className="text-xs text-slate-500">Pay the supplier {formatMoney(Number(detail.net_payable ?? detail.amount))} and issue a withholding receipt for {formatMoney(wht)}.</p>
+              )}
               <Select label="Payment method" value={payMethod} onChange={(e) => setPayMethod(e.target.value as PaymentMethod | '')}>
                 <option value="">— Keep as is —</option>
                 {Object.entries(PAYMENT_METHOD_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -331,7 +384,140 @@ export function PaymentDetailModal({ requestId, currentUser, onClose, onUpdated 
           </section>
         </div>
       )}
+      {detail && (
+        <DeclarationModal
+          open={declareOpen}
+          onClose={() => setDeclareOpen(false)}
+          onCreated={() => refresh(detail.id)}
+          projects={projects}
+          paymentRequest={{ id: detail.id, reference: detail.reference, project_id: detail.project_id }}
+        />
+      )}
     </Modal>
+  )
+}
+
+function DriveMark({ doc }: { doc: PaymentDocument }) {
+  if (doc.drive_status === 'filed' && doc.drive_url) {
+    return (
+      <span
+        role="link"
+        title="Open the copy in Google Drive"
+        onClick={(e) => { e.preventDefault(); e.stopPropagation(); window.open(doc.drive_url!, '_blank', 'noopener') }}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-green-50 text-green-700 cursor-pointer pointer-events-auto"
+      >
+        <HardDrive className="w-3 h-3" /> Drive
+      </span>
+    )
+  }
+  if (doc.drive_status === 'failed') {
+    return <span title={doc.drive_error ?? ''} className="px-1.5 py-0.5 rounded-full bg-red-50 text-red-600">Drive failed</span>
+  }
+  if (doc.drive_status === 'pending') {
+    return <span className="px-1.5 py-0.5 rounded-full bg-slate-50 text-slate-400">Drive pending</span>
+  }
+  return null
+}
+
+function ReceiptsSection({ requestId, receipts, declarations, canAdd, defaultSupplier, defaultTin, onChanged, onDeclare }: {
+  requestId: string
+  receipts: SupplierReceipt[]
+  declarations: PaymentDeclaration[]
+  canAdd: boolean
+  defaultSupplier: string
+  defaultTin: string
+  onChanged: () => void
+  onDeclare: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [supplier, setSupplier] = useState(defaultSupplier)
+  const [tin, setTin] = useState(defaultTin)
+  const [number, setNumber] = useState('')
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
+  const [base, setBase] = useState('')
+  const [vat, setVat] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function save() {
+    if (!supplier.trim() || !number.trim() || !date) { toast.error('Supplier, receipt number and date are required'); return }
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/finance/payment-requests/${requestId}/receipts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supplier_name: supplier, supplier_tin: tin || null, receipt_number: number,
+          receipt_date: date, amount_before_vat: Number(base) || 0, vat_amount: Number(vat) || 0,
+        }),
+      })
+      const b = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(b?.error ?? 'Failed to save receipt')
+      setOpen(false); setNumber(''); setBase(''); setVat('')
+      onChanged()
+      toast.success('Receipt recorded')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save receipt')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section>
+      <div className="flex items-center justify-between mb-2">
+        <h3 className="text-sm font-semibold text-slate-900">Receipts</h3>
+        {canAdd && !open && (
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" onClick={() => setOpen(true)}><Receipt className="w-4 h-4" /> Add receipt</Button>
+            <Button size="sm" variant="ghost" onClick={onDeclare}><FilePen className="w-4 h-4" /> No receipt</Button>
+          </div>
+        )}
+      </div>
+      <div className="space-y-1.5">
+        {receipts.length === 0 && declarations.length === 0 && (
+          <p className="text-xs text-slate-400">No supplier receipt recorded yet. Attach the receipt photo above, then record its number and amounts here.</p>
+        )}
+        {receipts.map((r) => (
+          <div key={r.id} className="flex items-center gap-3 px-3 py-2 rounded-lg border border-slate-200 text-xs">
+            <Receipt className="w-4 h-4 text-slate-400 shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="font-medium text-slate-700 truncate">{r.supplier_name} · #{r.receipt_number}</p>
+              <p className="text-slate-400">{r.receipt_date}{r.supplier_tin ? ` · TIN ${r.supplier_tin}` : ''} · VAT {formatMoney(Number(r.vat_amount))}</p>
+            </div>
+            <span className="font-semibold text-slate-700">{formatMoney(Number(r.total))}</span>
+          </div>
+        ))}
+        {declarations.map((d) => (
+          <div key={d.id} className="flex items-center gap-3 px-3 py-2 rounded-lg border border-slate-200 text-xs">
+            <FilePen className="w-4 h-4 text-slate-400 shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="font-medium text-slate-700 truncate">{d.reference} · {d.payee_name}</p>
+              <p className="text-slate-400 truncate">{d.payment_date} · {d.reason}</p>
+            </div>
+            <DeclarationBadge status={d.status} />
+            <span className="font-semibold text-slate-700">{formatMoney(Number(d.amount))}</span>
+          </div>
+        ))}
+      </div>
+      {open && (
+        <div className="mt-3 space-y-3 bg-slate-50 rounded-lg p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input label="Supplier *" value={supplier} onChange={(e) => setSupplier(e.target.value)} />
+            <Input label="Supplier TIN" value={tin} onChange={(e) => setTin(e.target.value)} />
+            <Input label="Receipt number *" value={number} onChange={(e) => setNumber(e.target.value)} />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input label="Receipt date *" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            <Input label="Amount before VAT" type="number" min="0" step="0.01" value={base} onChange={(e) => setBase(e.target.value)} />
+            <Input label="VAT" type="number" min="0" step="0.01" value={vat} onChange={(e) => setVat(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button size="sm" onClick={save} disabled={busy}>Save receipt</Button>
+          </div>
+        </div>
+      )}
+    </section>
   )
 }
 

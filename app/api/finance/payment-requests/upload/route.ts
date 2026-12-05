@@ -41,5 +41,5 @@ export async function POST(request: NextRequest) {
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
 
   // Private bucket → return the path, not a public URL. Served later via signed URLs.
-  return NextResponse.json({ path: storagePath, name: file.name, size: file.size }, { status: 201 })
+  return NextResponse.json({ path: storagePath, name: file.name, size: file.size, mime_type: file.type }, { status: 201 })
 }

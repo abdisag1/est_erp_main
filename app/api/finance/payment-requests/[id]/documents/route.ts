@@ -5,7 +5,8 @@ import { storageAdmin, signDocuments } from '@/lib/finance-storage'
 import type { DocumentKind, PaymentDocument } from '@/types/finance'
 
 const KINDS: DocumentKind[] = [
-  'proforma', 'invoice', 'receipt', 'grn', 'pra', 'bpv', 'bank_advice', 'contract', 'other',
+  'proforma', 'invoice', 'receipt', 'grn', 'pra', 'bpv', 'bank_advice', 'contract',
+  'bank_screenshot', 'withholding_receipt', 'declaration', 'other',
 ]
 
 // GET — list a request's documents, each with a signed URL.
@@ -51,8 +52,10 @@ export async function POST(request: NextRequest, ctx: RouteContext<'/api/finance
   }
 
   try {
-    await attachDocument({ requestId: id, kind, url, fileName, uploadedBy: user.id })
-    return NextResponse.json({ ok: true }, { status: 201 })
+    const documentId = await attachDocument({
+      requestId: id, kind, url, fileName, uploadedBy: user.id, mimeType: body?.mime_type ?? null,
+    })
+    return NextResponse.json({ ok: true, id: documentId }, { status: 201 })
   } catch (e) {
     const message = e instanceof Error ? e.message : 'Failed to attach document'
     return NextResponse.json({ error: message }, { status: 500 })
