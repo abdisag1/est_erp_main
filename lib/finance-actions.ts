@@ -20,6 +20,7 @@ import {
   sendStatusUpdateTelegram,
 } from '@/lib/telegram/notify'
 import { after } from 'next/server'
+import { scheduleRegisterSync } from '@/lib/finance-sheets'
 import { fileDocument } from '@/lib/finance-drive'
 
 export function financeAdminClient(): SupabaseClient {
@@ -401,6 +402,8 @@ export async function performAction(input: PerformActionInput): Promise<ActionRe
 
   await logEvent(admin, pr.id, input.actorId, input.action, pr.status, result.status, note)
   await notifyAfterAction(admin, result, input.action)
+  // Expense register: paid month tab + project budgets (committed / paid).
+  scheduleRegisterSync(admin, [result.paid_at])
   return { ok: true, request: result }
 }
 

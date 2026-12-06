@@ -15,6 +15,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { financeAdminClient, notifyInApp, formatETB } from '@/lib/finance-actions'
 import { PAYMENT_BUCKET } from '@/lib/finance-storage'
+import { scheduleRegisterSync, scheduleRegisterSyncForRequest } from '@/lib/finance-sheets'
 import type { DeclarationReason, PaymentDeclaration } from '@/types/finance'
 
 export const DECLARATION_REASONS: DeclarationReason[] = [
@@ -68,6 +69,7 @@ export async function addSupplierReceipt(input: AddReceiptInput): Promise<Result
     action: 'receipt',
     note: `Supplier receipt ${input.receiptNumber} (${input.supplierName}) recorded`,
   })
+  scheduleRegisterSyncForRequest(admin, input.requestId)
   return { ok: true, data }
 }
 
@@ -140,6 +142,7 @@ export async function updateSupplierReceipt(input: UpdateReceiptInput): Promise<
     action: 'receipt_edit',
     note: `Receipt ${receipt.receipt_number} edited: ${changes.join('; ')}`,
   })
+  scheduleRegisterSyncForRequest(admin, receipt.payment_request_id)
   return { ok: true, data }
 }
 
@@ -155,6 +158,7 @@ export async function deleteSupplierReceipt(receiptId: string, actorId: string, 
     action: 'receipt_delete',
     note: `Receipt ${receipt.receipt_number} (${receipt.supplier_name}, total ${formatETB(Number(receipt.total))}) deleted`,
   })
+  scheduleRegisterSyncForRequest(admin, receipt.payment_request_id)
   return { ok: true, data: null }
 }
 
@@ -210,6 +214,7 @@ export async function createDeclaration(input: CreateDeclarationInput): Promise<
     await notifyFinance(admin, dc, 'Payment declaration needs an approver',
       `${dc.reference} has no project lead or line manager to approve it`)
   }
+  scheduleRegisterSync(admin) // Projects tab: declared, awaiting approval
   return { ok: true, data: dc }
 }
 
@@ -291,6 +296,8 @@ export async function actOnDeclaration(input: {
       note: `${dc.reference}: ${input.action.replace('_', ' ')}${input.reason ? ` — ${input.reason}` : ''}`,
     })
   }
+  if (dc.payment_request_id) scheduleRegisterSyncForRequest(admin, dc.payment_request_id, [dc.payment_date])
+  else scheduleRegisterSync(admin, [dc.payment_date])
   return { ok: true, data: updated as unknown as PaymentDeclaration }
 }
 

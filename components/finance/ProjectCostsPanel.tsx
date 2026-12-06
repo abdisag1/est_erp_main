@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { formatMoney } from '@/components/finance/shared'
+import { ExpenseRegisterBar } from '@/components/finance/ExpenseRegisterBar'
 
 interface CostRow {
   project_id: string
@@ -87,6 +88,7 @@ export function ProjectCostsPanel({ currentUser, people, projectLeads }: {
 
   return (
     <div className="space-y-3">
+      <ExpenseRegisterBar />
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {[
           ['Committed', formatMoney(totals.committed)],

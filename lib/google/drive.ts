@@ -12,7 +12,8 @@
  */
 import { createSign } from 'node:crypto'
 
-const SCOPE = 'https://www.googleapis.com/auth/drive'
+// Drive for filing; Sheets for the expense register (Sheets API must be enabled).
+const SCOPE = 'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets'
 const TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const API = 'https://www.googleapis.com/drive/v3'
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3'
@@ -52,7 +53,7 @@ function base64url(input: string | Buffer): string {
   return Buffer.from(input).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')
 }
 
-async function getAccessToken(): Promise<string> {
+export async function getAccessToken(): Promise<string> {
   if (cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.value
 
   const sa = readServiceAccount()
@@ -153,6 +154,31 @@ export async function uploadFile(opts: {
     method: 'POST',
     headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
     body: new Uint8Array(body),
+  })
+  return res.json()
+}
+
+/** Find a file by exact name and MIME type directly inside a folder. */
+export async function findFile(parentId: string, name: string, mimeType: string): Promise<DriveFile | null> {
+  const safeName = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+  const q = `'${parentId}' in parents and name = '${safeName}' and mimeType = '${mimeType}' and trashed = false`
+  const params = new URLSearchParams({
+    q,
+    fields: 'files(id,name,mimeType,webViewLink)',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+    corpora: 'allDrives',
+  })
+  const found = (await (await driveFetch(`${API}/files?${params}`)).json()) as { files: DriveFile[] }
+  return found.files?.[0] ?? null
+}
+
+/** Create an empty Google Docs-type file (e.g. a spreadsheet) inside a folder. */
+export async function createGoogleFile(parentId: string, name: string, mimeType: string): Promise<DriveFile> {
+  const res = await driveFetch(`${API}/files?supportsAllDrives=true&fields=id,name,mimeType,webViewLink`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, mimeType, parents: [parentId] }),
   })
   return res.json()
 }

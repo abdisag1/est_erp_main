@@ -1,5 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
+import { financeAdminClient } from '@/lib/finance-actions'
+import { scheduleRegisterSync } from '@/lib/finance-sheets'
 
 // PATCH — set a project's lead (approves its payment declarations) and budget.
 // Admin (GM) and finance manager only.
@@ -26,5 +28,6 @@ export async function PATCH(request: NextRequest, ctx: RouteContext<'/api/financ
 
   const { data, error } = await supabase.from('projects').update(patch).eq('id', id).select('id, name, lead_id, budget').single()
   if (error) return NextResponse.json({ error: error.message }, { status: 400 })
+  scheduleRegisterSync(financeAdminClient()) // Projects tab: budget / lead
   return NextResponse.json(data)
 }

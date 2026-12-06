@@ -14,6 +14,7 @@ Do the steps in order. Steps 1–3 are enough for a working app; 4 and 5 switch 
    4. `0003_phase1_foundation.sql` — line managers, Finance Drive folder map
    5. `0004_phase2_money_out.sql` — tax settings (VAT 15%, withholding 3%), supplier receipts, payment declarations (max ETB 3,000), Drive filing status, project cost view
    6. `0005_project_costs_declarations.sql` — project costs count accepted declarations made outside a payment
+   7. `0006_expense_register_sheets.sql` — where each year's Google Sheets expense register lives
 
    (With the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.)
 3. **Authentication → URL Configuration**: set *Site URL* to the production URL (e.g. `https://est-erp-main.vercel.app`) and add `https://*.vercel.app/**` and `http://localhost:3000/**` to *Redirect URLs*.
@@ -48,6 +49,18 @@ Every finance upload is stored in Supabase first, then copied to Drive right aft
 project receipts, invoices, declarations and bank screenshots go to `Projects & Operations/<project>/YYYY/MM`, everything else to its document-type folder.
 Anything that could not be filed (Drive not set up yet, or an error) is retried by a daily Vercel Cron (`vercel.json`, 03:00 UTC, up to 5 tries).
 6. In Vercel, set `CRON_SECRET` to a long random string (e.g. `openssl rand -hex 32`). Vercel sends it to the cron route automatically.
+
+### Expense register (Google Sheets)
+
+7. In the same Google Cloud project, **APIs & Services → Enable APIs** → enable **Google Sheets API**. No new key or env var: it uses the same service account.
+
+The app keeps one spreadsheet per year, **Expense Register YYYY**, in `02 – Budgeting & Reporting` (created on the first sync):
+- **Projects** tab — budget, paid, committed, declared and budget left per project.
+- **01 Jan … 12 Dec** tabs — every paid/posted payment and every accepted declaration made without a payment, by date paid (Addis Ababa time), with VAT, withholding, receipt numbers and a Drive link.
+
+It refreshes after each payment action, receipt change, declaration and budget change, and nightly with the Drive cron (this month, plus last month during the first 10 days).
+Finance → **Project costs** shows the link, the last sync, and **Sync now** for any month (use it to fill earlier months).
+The ERP is the source of truth: anything typed into the sheet is overwritten on the next sync.
 
 Never commit the key file. `.env*` files are git-ignored.
 
