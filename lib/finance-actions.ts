@@ -17,6 +17,7 @@ import type {
 } from '@/types/finance'
 import {
   notifyApproversTelegram,
+  notifyFinanceOfNewTelegram,
   sendStatusUpdateTelegram,
 } from '@/lib/telegram/notify'
 import { after } from 'next/server'
@@ -84,26 +85,6 @@ export async function notifyInApp(
   )
 }
 
-/** Telegram ids of active users holding a given role (safe if column absent). */
-async function telegramIdsForRole(
-  admin: SupabaseClient,
-  role: string
-): Promise<number[]> {
-  try {
-    const { data } = await admin
-      .from('profiles')
-      .select('telegram_user_id')
-      .eq('role', role)
-      .eq('status', 'active')
-      .not('telegram_user_id', 'is', null)
-    return (data ?? [])
-      .map((r) => (r as { telegram_user_id: number | null }).telegram_user_id)
-      .filter((v): v is number => v != null)
-  } catch {
-    return []
-  }
-}
-
 async function telegramIdForUser(
   admin: SupabaseClient,
   userId: string
@@ -120,30 +101,67 @@ async function telegramIdForUser(
   }
 }
 
-async function notifyApproversOfNew(admin: SupabaseClient, pr: PaymentRequest) {
-  const role = pr.current_approver_role || 'finance'
-  const { data: approvers } = await admin
+/** Roles that approve, pay and register expenses: all hear about every request. */
+export const FINANCE_TEAM_ROLES = ['finance', 'finance_manager', 'admin'] as const
+
+interface TeamMember {
+  id: string
+  role: string
+  telegram_user_id: number | null
+}
+
+/** Active finance/admin people, minus anyone excluded (requester, actor). */
+async function financeTeam(admin: SupabaseClient, exclude: (string | null | undefined)[]): Promise<TeamMember[]> {
+  const { data } = await admin
     .from('profiles')
-    .select('id, name')
-    .eq('role', role)
+    .select('id, role, telegram_user_id')
+    .in('role', FINANCE_TEAM_ROLES as unknown as string[])
     .eq('status', 'active')
+  const skip = new Set(exclude.filter(Boolean))
+  return ((data ?? []) as TeamMember[]).filter((p) => !skip.has(p.id))
+}
+
+/**
+ * Who hears about a new request (never the requester themself):
+ *  - people who can approve it (the routed role, or admin) get the approval
+ *    message, with Approve / Clarify / Reject buttons on Telegram;
+ *  - the rest of finance/admin get a heads-up without buttons, so they know
+ *    a payment is coming and can register it later.
+ */
+export function splitNewRequestAudience(pr: Pick<PaymentRequest, 'current_approver_role'>, team: TeamMember[]) {
+  const role = pr.current_approver_role || 'finance'
+  const canApprove = (m: TeamMember) => m.role === role || m.role === 'admin'
+  return {
+    approvers: team.filter(canApprove),
+    informed: team.filter((m) => !canApprove(m)),
+  }
+}
+
+function chatIdsOf(members: TeamMember[]): number[] {
+  return members.map((m) => m.telegram_user_id).filter((v): v is number => v != null)
+}
+
+async function notifyApproversOfNew(admin: SupabaseClient, pr: PaymentRequest) {
+  const team = await financeTeam(admin, [pr.requester_id])
+  const { approvers, informed } = splitNewRequestAudience(pr, team)
 
   const requesterName = pr.requester?.name ?? 'A staff member'
   const summary = `${requesterName} requested ${formatETB(pr.amount, pr.currency)} — ${pr.purpose} (${pr.reference})`
 
-  await notifyInApp(
-    admin,
-    (approvers ?? []).map((a) => a.id),
-    'Payment request awaiting approval',
-    summary
-  )
+  await notifyInApp(admin, approvers.map((a) => a.id), 'Payment request awaiting approval', summary)
+  await notifyInApp(admin, informed.map((a) => a.id), 'New payment request',
+    `${summary}. Waiting for ${pr.current_approver_role ?? 'finance'} approval.`)
 
-  // Telegram: linked approvers get inline Approve / Clarify / Reject buttons.
+  // Telegram is best-effort; never block request creation.
   try {
-    const chatIds = await telegramIdsForRole(admin, role)
-    if (chatIds.length) await notifyApproversTelegram(pr, chatIds)
+    const approverChats = chatIdsOf(approvers)
+    const informedChats = chatIdsOf(informed)
+    await Promise.all([
+      approverChats.length ? notifyApproversTelegram(pr, approverChats) : null,
+      informedChats.length ? notifyFinanceOfNewTelegram(pr, informedChats) : null,
+    ])
   } catch {
-    /* Telegram is best-effort; never block request creation. */
+    /* best effort */
   }
 }
 
@@ -401,7 +419,7 @@ export async function performAction(input: PerformActionInput): Promise<ActionRe
   const result = updated as PaymentRequest
 
   await logEvent(admin, pr.id, input.actorId, input.action, pr.status, result.status, note)
-  await notifyAfterAction(admin, result, input.action)
+  await notifyAfterAction(admin, result, input.action, note)
   // Expense register: paid month tab + project budgets (committed / paid).
   scheduleRegisterSync(admin, [result.paid_at])
   return { ok: true, request: result }
@@ -410,7 +428,8 @@ export async function performAction(input: PerformActionInput): Promise<ActionRe
 async function notifyAfterAction(
   admin: SupabaseClient,
   pr: PaymentRequest,
-  action: PaymentAction
+  action: PaymentAction,
+  note: string | null = null
 ) {
   const ref = pr.reference ?? 'your request'
   const amount = formatETB(pr.amount, pr.currency)
@@ -426,7 +445,7 @@ async function notifyAfterAction(
     },
     clarify: {
       title: 'Clarification requested',
-      message: `${ref} (${amount}) needs more information before it can be approved.`,
+      message: `${ref} (${amount}) needs more information before it can be approved.${note ? ` Question: ${note}` : ''}`,
     },
     pay: {
       title: 'Payment settled',
@@ -451,18 +470,17 @@ async function notifyAfterAction(
     /* best effort */
   }
 
-  // When approved, let finance know a payment is ready to settle.
+  // When approved, tell finance/admin it is ready to pay. The approver is left
+  // out: segregation of duties stops them paying it.
   if (action === 'approve') {
-    const { data: finance } = await admin
-      .from('profiles')
-      .select('id')
-      .in('role', ['finance', 'finance_manager'])
-      .eq('status', 'active')
-    await notifyInApp(
-      admin,
-      (finance ?? []).map((f) => f.id),
-      'Payment ready to settle',
-      `${ref} (${amount}) has been approved and is ready for payment.`
-    )
+    const payers = await financeTeam(admin, [pr.approved_by, pr.requester_id])
+    const title = 'Payment ready to settle'
+    const message = `${ref} (${amount}) — ${pr.purpose} — was approved${pr.approver?.name ? ` by ${pr.approver.name}` : ''} and is ready for payment.`
+    await notifyInApp(admin, payers.map((p) => p.id), title, message)
+    try {
+      await Promise.all(chatIdsOf(payers).map((id) => sendStatusUpdateTelegram(id, `💸 ${title}\n${message}`)))
+    } catch {
+      /* best effort */
+    }
   }
 }

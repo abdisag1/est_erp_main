@@ -72,6 +72,28 @@ function approvalKeyboard(prId: string) {
   }
 }
 
+/**
+ * Heads-up for finance/admin people who can't approve this request themselves
+ * (it is routed to another role) but must know it exists. No buttons.
+ */
+export async function notifyFinanceOfNewTelegram(
+  pr: PaymentRequest,
+  chatIds: number[]
+): Promise<void> {
+  const lines = [
+    `🆕 New payment request`,
+    ``,
+    `Ref: ${pr.reference ?? '—'}`,
+    `Amount: ${money(pr.amount, pr.currency)}`,
+    `Purpose: ${pr.purpose}`,
+  ]
+  if (pr.requester?.name) lines.push(`Requested by: ${pr.requester.name}`)
+  if (pr.project?.name) lines.push(`Project: ${pr.project.name}`)
+  lines.push(``, `Waiting for ${pr.current_approver_role ?? 'finance'} approval.`)
+  const text = lines.join('\n')
+  await Promise.all(chatIds.map((chatId) => sendStatusUpdateTelegram(chatId, text)))
+}
+
 /** Send an approval message with inline buttons to each linked approver. */
 export async function notifyApproversTelegram(
   pr: PaymentRequest,
