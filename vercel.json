@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
-    { "path": "/api/drive/retry", "schedule": "0 3 * * *" }
+    { "path": "/api/drive/retry", "schedule": "0 3 * * *" },
+    { "path": "/api/finance/month-end/run", "schedule": "0 4 * * *" }
   ]
 }

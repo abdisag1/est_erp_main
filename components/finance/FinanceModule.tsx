@@ -9,6 +9,7 @@ import { DeclarationsPanel } from '@/components/finance/DeclarationsPanel'
 import { ProjectCostsPanel } from '@/components/finance/ProjectCostsPanel'
 import { NewRequestModal } from '@/components/finance/NewRequestModal'
 import { PaymentDetailModal } from '@/components/finance/PaymentDetailModal'
+import { MonthEndBanner } from '@/components/finance/MonthEndBanner'
 import type {
   PaymentRequest, Vendor, CostCenter, ChartAccount, PaymentStatus,
 } from '@/types/finance'
@@ -86,6 +87,13 @@ export function FinanceModule({ currentUser, initialRequests, projects, people, 
 
   return (
     <div className="space-y-5">
+      {/* Month-end countdown (VAT is filed monthly) */}
+      <MonthEndBanner
+        role={currentUser.role}
+        onOpenRequest={(id) => setSelectedId(id)}
+        onOpenDeclarations={() => setTab('declarations')}
+      />
+
       {/* Stat tiles */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {tiles.map((t) => (

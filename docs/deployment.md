@@ -15,6 +15,7 @@ Do the steps in order. Steps 1–3 are enough for a working app; 4 and 5 switch 
    5. `0004_phase2_money_out.sql` — tax settings (VAT 15%, withholding 3%), supplier receipts, payment declarations (max ETB 3,000), Drive filing status, project cost view
    6. `0005_project_costs_declarations.sql` — project costs count accepted declarations made outside a payment
    7. `0006_expense_register_sheets.sql` — where each year's Google Sheets expense register lives
+   8. `0007_month_end_reminders.sql` — month-end reminder runs (one per day)
 
    (With the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.)
 3. **Authentication → URL Configuration**: set *Site URL* to the production URL (e.g. `https://est-erp-main.vercel.app`) and add `https://*.vercel.app/**` and `http://localhost:3000/**` to *Redirect URLs*.
@@ -61,6 +62,18 @@ The app keeps one spreadsheet per year, **Expense Register YYYY**, in `02 – Bu
 It refreshes after each payment action, receipt change, declaration and budget change, and nightly with the Drive cron (this month, plus last month during the first 10 days).
 Finance → **Project costs** shows the link, the last sync, and **Sync now** for any month (use it to fill earlier months).
 The ERP is the source of truth: anything typed into the sheet is overwritten on the next sync.
+
+### Month-end reminders
+
+VAT is filed monthly, so every expense must be complete before the month closes. The Finance page shows a countdown from the 1st ("December closes in 25 days") and each person's open items:
+- **Paid without a receipt** → the requester (add the receipt or declare it)
+- **Declarations to approve** → the project lead, else the declarer's line manager, else finance
+- **Declarations to accept** → finance (not the person who approved as lead)
+- **Paid, ready to post** → finance (receipt complete, not yet posted)
+
+Items from a month that has already closed are marked **LATE**.
+A second Vercel Cron (`/api/finance/month-end/run`, 04:00 UTC = 07:00 Addis Ababa) sends each person their list in-app and on Telegram on the **1st, 10th, 20th and each of the last 5 days** of the month, once per day. It uses the same `CRON_SECRET`. The GM or finance manager can also click **Send reminders now** (needed on previews, where Vercel Cron does not run).
+Set `NEXT_PUBLIC_SITE_URL` so the reminders include a link to the Finance page.
 
 Never commit the key file. `.env*` files are git-ignored.
 
