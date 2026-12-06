@@ -5,7 +5,7 @@ import { format } from 'date-fns'
 import { toast } from 'sonner'
 import {
   CheckCircle2, XCircle, HelpCircle, Banknote, BookCheck, Ban,
-  Upload, FileText, ExternalLink, Clock, AlertTriangle, HardDrive, Receipt, FilePen,
+  Upload, FileText, ExternalLink, Clock, AlertTriangle, HardDrive, Receipt, FilePen, Pencil, Trash2,
 } from 'lucide-react'
 import { Modal } from '@/components/ui/modal'
 import { Button } from '@/components/ui/button'
@@ -94,6 +94,9 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
   const showPost = detail && detail.status === 'paid' && canApprove
   const canAddReceipts = detail && (isRequester || FINANCE_ROLES.includes(currentUser.role))
     && ['approved', 'processing', 'paid', 'posted'].includes(detail.status)
+  // Receipts lock once posted to the books; after that only the finance manager or GM can correct them.
+  const canEditReceipts = !!detail && (isRequester || FINANCE_ROLES.includes(currentUser.role))
+    && (detail.status !== 'posted' || ['finance_manager', 'admin'].includes(currentUser.role))
   const wht = Number(detail?.wht_amount ?? 0)
   const showCancel = detail && ['draft', 'submitted', 'clarification'].includes(detail.status) && (isRequester || currentUser.role === 'admin')
 
@@ -279,6 +282,7 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
               receipts={receipts}
               declarations={declarations}
               canAdd={!!canAddReceipts}
+              canEdit={canEditReceipts}
               defaultSupplier={detail.vendor?.name ?? ''}
               defaultTin={detail.vendor?.tin ?? ''}
               onChanged={() => refresh(detail.id)}
@@ -419,11 +423,12 @@ function DriveMark({ doc }: { doc: PaymentDocument }) {
   return null
 }
 
-function ReceiptsSection({ requestId, receipts, declarations, canAdd, defaultSupplier, defaultTin, onChanged, onDeclare }: {
+function ReceiptsSection({ requestId, receipts, declarations, canAdd, canEdit, defaultSupplier, defaultTin, onChanged, onDeclare }: {
   requestId: string
   receipts: SupplierReceipt[]
   declarations: PaymentDeclaration[]
   canAdd: boolean
+  canEdit: boolean
   defaultSupplier: string
   defaultTin: string
   onChanged: () => void
@@ -437,13 +442,38 @@ function ReceiptsSection({ requestId, receipts, declarations, canAdd, defaultSup
   const [base, setBase] = useState('')
   const [vat, setVat] = useState('')
   const [busy, setBusy] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+
+  function startAdd() {
+    setEditingId(null); setSupplier(defaultSupplier); setTin(defaultTin); setNumber('')
+    setDate(new Date().toISOString().slice(0, 10)); setBase(''); setVat(''); setOpen(true)
+  }
+  function startEdit(r: SupplierReceipt) {
+    setEditingId(r.id); setSupplier(r.supplier_name); setTin(r.supplier_tin ?? ''); setNumber(r.receipt_number)
+    setDate(r.receipt_date); setBase(String(r.amount_before_vat)); setVat(String(r.vat_amount)); setOpen(true)
+  }
+  async function remove(r: SupplierReceipt) {
+    if (!confirm(`Delete receipt ${r.receipt_number} from ${r.supplier_name}? This is recorded in the audit trail.`)) return
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/finance/payment-requests/${requestId}/receipts/${r.id}`, { method: 'DELETE' })
+      const b = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(b?.error ?? 'Failed to delete receipt')
+      onChanged()
+      toast.success('Receipt deleted')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete receipt')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function save() {
     if (!supplier.trim() || !number.trim() || !date) { toast.error('Supplier, receipt number and date are required'); return }
     setBusy(true)
     try {
-      const res = await fetch(`/api/finance/payment-requests/${requestId}/receipts`, {
-        method: 'POST',
+      const res = await fetch(`/api/finance/payment-requests/${requestId}/receipts${editingId ? `/${editingId}` : ''}`, {
+        method: editingId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           supplier_name: supplier, supplier_tin: tin || null, receipt_number: number,
@@ -454,7 +484,8 @@ function ReceiptsSection({ requestId, receipts, declarations, canAdd, defaultSup
       if (!res.ok) throw new Error(b?.error ?? 'Failed to save receipt')
       setOpen(false); setNumber(''); setBase(''); setVat('')
       onChanged()
-      toast.success('Receipt recorded')
+      toast.success(editingId ? 'Receipt updated' : 'Receipt recorded')
+      setEditingId(null)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save receipt')
     } finally {
@@ -468,7 +499,7 @@ function ReceiptsSection({ requestId, receipts, declarations, canAdd, defaultSup
         <h3 className="text-sm font-semibold text-slate-900">Receipts</h3>
         {canAdd && !open && (
           <div className="flex gap-2">
-            <Button size="sm" variant="outline" onClick={() => setOpen(true)}><Receipt className="w-4 h-4" /> Add receipt</Button>
+            <Button size="sm" variant="outline" onClick={startAdd}><Receipt className="w-4 h-4" /> Add receipt</Button>
             <Button size="sm" variant="ghost" onClick={onDeclare}><FilePen className="w-4 h-4" /> No receipt</Button>
           </div>
         )}
@@ -485,6 +516,14 @@ function ReceiptsSection({ requestId, receipts, declarations, canAdd, defaultSup
               <p className="text-slate-400">{r.receipt_date}{r.supplier_tin ? ` · TIN ${r.supplier_tin}` : ''} · VAT {formatMoney(Number(r.vat_amount))}</p>
             </div>
             <span className="font-semibold text-slate-700">{formatMoney(Number(r.total))}</span>
+            {canEdit && (
+              <span className="flex gap-1">
+                <button type="button" title="Edit receipt" onClick={() => startEdit(r)} disabled={busy}
+                  className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-slate-700"><Pencil className="w-3.5 h-3.5" /></button>
+                <button type="button" title="Delete receipt" onClick={() => remove(r)} disabled={busy}
+                  className="p-1 rounded hover:bg-red-50 text-slate-400 hover:text-red-600"><Trash2 className="w-3.5 h-3.5" /></button>
+              </span>
+            )}
           </div>
         ))}
         {declarations.map((d) => (
@@ -512,8 +551,8 @@ function ReceiptsSection({ requestId, receipts, declarations, canAdd, defaultSup
             <Input label="VAT" type="number" min="0" step="0.01" value={vat} onChange={(e) => setVat(e.target.value)} />
           </div>
           <div className="flex justify-end gap-2">
-            <Button size="sm" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button size="sm" onClick={save} disabled={busy}>Save receipt</Button>
+            <Button size="sm" variant="outline" onClick={() => { setOpen(false); setEditingId(null) }}>Cancel</Button>
+            <Button size="sm" onClick={save} disabled={busy}>{editingId ? 'Save changes' : 'Save receipt'}</Button>
           </div>
         </div>
       )}

@@ -13,6 +13,7 @@ Do the steps in order. Steps 1–3 are enough for a working app; 4 and 5 switch 
    3. `0002_telegram_intake.sql` — Telegram account linking
    4. `0003_phase1_foundation.sql` — line managers, Finance Drive folder map
    5. `0004_phase2_money_out.sql` — tax settings (VAT 15%, withholding 3%), supplier receipts, payment declarations (max ETB 3,000), Drive filing status, project cost view
+   6. `0005_project_costs_declarations.sql` — project costs count accepted declarations made outside a payment
 
    (With the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.)
 3. **Authentication → URL Configuration**: set *Site URL* to the production URL (e.g. `https://est-erp-main.vercel.app`) and add `https://*.vercel.app/**` and `http://localhost:3000/**` to *Redirect URLs*.

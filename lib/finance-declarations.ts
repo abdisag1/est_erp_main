@@ -71,6 +71,93 @@ export async function addSupplierReceipt(input: AddReceiptInput): Promise<Result
   return { ok: true, data }
 }
 
+export interface UpdateReceiptInput {
+  receiptId: string
+  actorId: string
+  actorRole: string
+  supplierName?: string
+  supplierTin?: string | null
+  receiptNumber?: string
+  receiptDate?: string
+  amountBeforeVat?: number
+  vatAmount?: number
+}
+
+const RECEIPT_FIELDS: [keyof UpdateReceiptInput, string][] = [
+  ['supplierName', 'supplier_name'], ['supplierTin', 'supplier_tin'], ['receiptNumber', 'receipt_number'],
+  ['receiptDate', 'receipt_date'], ['amountBeforeVat', 'amount_before_vat'], ['vatAmount', 'vat_amount'],
+]
+
+/**
+ * Who may change a receipt: the requester or finance while the payment is not
+ * yet posted to the books; after posting only the finance manager or GM (admin).
+ */
+async function loadReceiptForChange(receiptId: string, actorId: string, actorRole: string) {
+  const admin = financeAdminClient()
+  const { data } = await admin.from('supplier_receipts')
+    .select('*, payment_request:payment_requests(id, status, requester_id)')
+    .eq('id', receiptId).maybeSingle()
+  if (!data) return { error: fail(404, 'Receipt not found') }
+  const pr = (data as { payment_request: { id: string; status: string; requester_id: string } | null }).payment_request
+  if (!pr) return { error: fail(404, 'Payment request not found') }
+  const isFinance = FINANCE_ROLES.includes(actorRole)
+  if (pr.requester_id !== actorId && !isFinance) {
+    return { error: fail(403, 'Only the requester or finance can change receipts') }
+  }
+  if (pr.status === 'posted' && !['finance_manager', 'admin'].includes(actorRole)) {
+    return { error: fail(403, 'This payment is posted to the books. Only the finance manager or GM can change its receipts.') }
+  }
+  return { admin, receipt: data as Record<string, unknown> & { payment_request_id: string; receipt_number: string; supplier_name: string }, pr }
+}
+
+export async function updateSupplierReceipt(input: UpdateReceiptInput): Promise<Result<unknown>> {
+  const loaded = await loadReceiptForChange(input.receiptId, input.actorId, input.actorRole)
+  if ('error' in loaded) return loaded.error!
+  const { admin, receipt } = loaded
+
+  const patch: Record<string, unknown> = {}
+  const changes: string[] = []
+  for (const [key, col] of RECEIPT_FIELDS) {
+    const raw = input[key]
+    if (raw === undefined) continue
+    const value = typeof raw === 'string' ? (raw.trim() || (col === 'supplier_tin' ? null : raw.trim())) : raw
+    const before = receipt[col]
+    if (String(before ?? '') === String(value ?? '') || (typeof value === 'number' && Number(before) === value)) continue
+    patch[col] = value
+    changes.push(`${col.replace(/_/g, ' ')}: ${before ?? '—'} → ${value ?? '—'}`)
+  }
+  if (!changes.length) return { ok: true, data: receipt }
+  if (patch.supplier_name === '' || patch.receipt_number === '') return fail(400, 'Supplier and receipt number cannot be empty')
+
+  const { data, error } = await admin.from('supplier_receipts').update(patch).eq('id', input.receiptId).select('*').single()
+  if (error) {
+    if (error.code === '23505') return fail(409, 'That receipt number from this supplier is already recorded on another payment.')
+    return fail(400, error.message)
+  }
+  await admin.from('payment_events').insert({
+    payment_request_id: receipt.payment_request_id,
+    actor_id: input.actorId,
+    action: 'receipt_edit',
+    note: `Receipt ${receipt.receipt_number} edited: ${changes.join('; ')}`,
+  })
+  return { ok: true, data }
+}
+
+export async function deleteSupplierReceipt(receiptId: string, actorId: string, actorRole: string): Promise<Result<null>> {
+  const loaded = await loadReceiptForChange(receiptId, actorId, actorRole)
+  if ('error' in loaded) return loaded.error!
+  const { admin, receipt } = loaded
+  const { error } = await admin.from('supplier_receipts').delete().eq('id', receiptId)
+  if (error) return fail(400, error.message)
+  await admin.from('payment_events').insert({
+    payment_request_id: receipt.payment_request_id,
+    actor_id: actorId,
+    action: 'receipt_delete',
+    note: `Receipt ${receipt.receipt_number} (${receipt.supplier_name}, total ${formatETB(Number(receipt.total))}) deleted`,
+  })
+  return { ok: true, data: null }
+}
+
 // ── Declarations ────────────────────────────────────────────────────────────
 export interface CreateDeclarationInput {
   declaredBy: string

@@ -118,6 +118,7 @@ export function FinanceModule({ currentUser, initialRequests, projects, people, 
             </button>
           ))}
         </div>
+        {!['declarations', 'costs'].includes(tab) && (
         <button
           onClick={() => setNewOpen(true)}
           className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white rounded-lg transition-colors"
@@ -125,6 +126,7 @@ export function FinanceModule({ currentUser, initialRequests, projects, people, 
         >
           <Plus className="w-4 h-4" /> New request
         </button>
+        )}
       </div>
 
       {tab === 'declarations' && <DeclarationsPanel currentUser={currentUser} projects={projects} />}
