@@ -19,6 +19,8 @@ export async function GET() {
 }
 
 // POST — create a new (submitted) payment request via the shared action module.
+const CATEGORIES = ['purchase', 'per_diem', 'accommodation', 'payroll', 'other']
+
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -53,6 +55,7 @@ export async function POST(request: NextRequest) {
       paymentMethod: body.payment_method ?? null,
       isProjectRelated: body.is_project_related ?? !!body.project_id,
       sourceChannel: 'web',
+      category: CATEGORIES.includes(body.category) ? body.category : 'purchase',
       supplyType,
       vatAmount,
     })

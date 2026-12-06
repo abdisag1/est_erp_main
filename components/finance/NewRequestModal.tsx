@@ -9,9 +9,9 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { formatMoney } from '@/components/finance/shared'
 import {
-  DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS, computeWithholding,
+  DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_CATEGORY_LABELS, computeWithholding,
   type PaymentRequest, type Vendor, type CostCenter, type ChartAccount,
-  type DocumentKind, type PaymentMethod, type AccountClass, type SupplyType,
+  type DocumentKind, type PaymentMethod, type AccountClass, type SupplyType, type PaymentCategory,
 } from '@/types/finance'
 
 const CLASS_ORDER: AccountClass[] = ['expense', 'asset', 'liability', 'revenue', 'equity']
@@ -32,6 +32,7 @@ interface Props {
 
 export function NewRequestModal({ open, onClose, onCreated, projects, vendors, costCenters, accounts }: Props) {
   const [amount, setAmount] = useState('')
+  const [category, setCategory] = useState<PaymentCategory>('purchase')
   const [purpose, setPurpose] = useState('')
   const [projectId, setProjectId] = useState('')
   const [costCenterId, setCostCenterId] = useState('')
@@ -64,7 +65,7 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
   }, [accounts])
 
   function reset() {
-    setAmount(''); setPurpose(''); setProjectId(''); setCostCenterId('')
+    setAmount(''); setCategory('purchase'); setPurpose(''); setProjectId(''); setCostCenterId('')
     setCoaCode(''); setPaymentMethod(''); setVendorId(''); setFile(null); setDocKind('proforma')
     setSupplyType(''); setHasVat(false); setVatAmount('')
   }
@@ -81,6 +82,7 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           amount: amountNum,
+          category,
           purpose: purpose.trim(),
           project_id: projectId || null,
           cost_center_id: costCenterId || null,
@@ -130,6 +132,16 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
   return (
     <Modal open={open} onClose={onClose} title="New payment request" size="lg">
       <form onSubmit={submit} className="p-5 space-y-4">
+        <div>
+          <Select label="Category" value={category} onChange={(e) => setCategory(e.target.value as PaymentCategory)}>
+            {Object.entries(PAYMENT_CATEGORY_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </Select>
+          <p className="text-xs text-slate-500 mt-1">
+            {category === 'purchase'
+              ? 'Purchases are shared in the company Telegram group when paid (bank screenshot and supplier receipt).'
+              : 'Kept private: never posted to the Telegram group.'}
+          </p>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <Input

@@ -10,6 +10,7 @@ import { ProjectCostsPanel } from '@/components/finance/ProjectCostsPanel'
 import { NewRequestModal } from '@/components/finance/NewRequestModal'
 import { PaymentDetailModal } from '@/components/finance/PaymentDetailModal'
 import { MonthEndBanner } from '@/components/finance/MonthEndBanner'
+import { canApproveRoute } from '@/types/finance'
 import type {
   PaymentRequest, Vendor, CostCenter, ChartAccount, PaymentStatus,
 } from '@/types/finance'
@@ -37,7 +38,7 @@ export function FinanceModule({ currentUser, initialRequests, projects, people, 
   const myApprovals = useMemo(
     () => requests.filter(
       (r) => ['submitted', 'clarification'].includes(r.status)
-        && (r.current_approver_role === currentUser.role || currentUser.role === 'admin')
+        && canApproveRoute(currentUser.role, r.current_approver_role)
         && r.requester_id !== currentUser.id
     ),
     [requests, currentUser]

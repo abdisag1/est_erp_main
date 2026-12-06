@@ -14,16 +14,22 @@ import type {
   PaymentAction,
   PaymentMethod,
   SourceChannel,
+  PaymentCategory,
 } from '@/types/finance'
+import { canApproveRoute } from '@/types/finance'
 import {
   notifyApproversTelegram,
   notifyFinanceOfNewTelegram,
   sendClarificationTelegram,
+  sendReadyToPayTelegram,
+  sendFileTelegram,
   sendStatusUpdateTelegram,
 } from '@/lib/telegram/notify'
+import { paidGroupNotice } from '@/lib/telegram/group'
 import { after } from 'next/server'
 import { scheduleRegisterSync } from '@/lib/finance-sheets'
 import { fileDocument } from '@/lib/finance-drive'
+import { PAYMENT_BUCKET } from '@/lib/finance-storage'
 
 export function financeAdminClient(): SupabaseClient {
   return createAdmin(
@@ -131,11 +137,19 @@ async function financeTeam(admin: SupabaseClient, exclude: (string | null | unde
  */
 export function splitNewRequestAudience(pr: Pick<PaymentRequest, 'current_approver_role'>, team: TeamMember[]) {
   const role = pr.current_approver_role || 'finance'
-  const canApprove = (m: TeamMember) => m.role === role || m.role === 'admin'
+  const canApprove = (m: TeamMember) => canApproveRoute(m.role, role)
   return {
     approvers: team.filter(canApprove),
     informed: team.filter((m) => !canApprove(m)),
   }
+}
+
+/**
+ * Only purchases go through Telegram. Per diem, accommodation, payroll and
+ * other sensitive payments stay in the web app (in-app notifications only).
+ */
+export function onTelegram(pr: Pick<PaymentRequest, 'category'>): boolean {
+  return (pr.category ?? 'purchase') === 'purchase'
 }
 
 function chatIdsOf(members: TeamMember[]): number[] {
@@ -154,6 +168,7 @@ async function notifyApproversOfNew(admin: SupabaseClient, pr: PaymentRequest) {
     `${summary}. Waiting for ${pr.current_approver_role ?? 'finance'} approval.`)
 
   // Telegram is best-effort; never block request creation.
+  if (!onTelegram(pr)) return
   try {
     const approverChats = chatIdsOf(approvers)
     const informedChats = chatIdsOf(informed)
@@ -196,6 +211,7 @@ async function notifyApproversOfReply(admin: SupabaseClient, pr: PaymentRequest,
   await notifyInApp(admin, audience.map((a) => a.id), 'Clarification answered',
     `${requesterName} answered on ${pr.reference} (${formatETB(pr.amount, pr.currency)}): ${answer}`)
 
+  if (!onTelegram(pr)) return
   try {
     const withButtons = chatIdsOf(audience.filter((m) => canApprove.has(m.id)))
     const without = chatIdsOf(audience.filter((m) => !canApprove.has(m.id)))
@@ -222,6 +238,8 @@ export interface CreatePaymentRequestInput {
   paymentMethod?: PaymentMethod | null
   isProjectRelated?: boolean
   sourceChannel?: SourceChannel
+  /** purchase (default; the only kind raised from Telegram) or a sensitive category */
+  category?: PaymentCategory
   /** goods | service — decides withholding (3% over the thresholds in tax_settings) */
   supplyType?: 'goods' | 'service' | null
   /** VAT included in `amount` (0 when the supplier is not VAT-registered) */
@@ -249,6 +267,7 @@ export async function createPaymentRequest(
       payment_method: input.paymentMethod ?? null,
       is_project_related: input.isProjectRelated ?? !!input.projectId,
       source_channel: input.sourceChannel || 'web',
+      category: input.category || 'purchase',
       supply_type: input.supplyType ?? null,
       vat_amount: input.vatAmount && input.vatAmount > 0 ? input.vatAmount : 0,
       // reference / requires_check / current_approver_role set by DB trigger;
@@ -332,7 +351,7 @@ function fail(status: number, error: string): ActionResult {
 /** Role + segregation-of-duties + status guards. Returns an error result or null. */
 function checkGuards(pr: PaymentRequest, input: PerformActionInput): ActionResult | null {
   const { action, actorId, actorRole } = input
-  const isApproverRole = actorRole === pr.current_approver_role || actorRole === 'admin'
+  const isApproverRole = canApproveRoute(actorRole, pr.current_approver_role)
   const isFinanceOrAdmin = actorRole === 'finance' || actorRole === 'finance_manager' || actorRole === 'admin'
 
   switch (action) {
@@ -532,12 +551,15 @@ async function notifyAfterAction(
   // Reply button so they can answer straight from the chat.
   await notifyInApp(admin, [pr.requester_id], outcome.title,
     action === 'clarify' ? `${outcome.message} Open the request and press Reply to answer.` : outcome.message)
-  try {
-    const chatId = await telegramIdForUser(admin, pr.requester_id)
-    if (chatId && action === 'clarify') await sendClarificationTelegram(chatId, pr, note)
-    else if (chatId) await sendStatusUpdateTelegram(chatId, `${outcome.title}\n${outcome.message}`)
-  } catch {
-    /* best effort */
+  if (onTelegram(pr)) {
+    try {
+      const chatId = await telegramIdForUser(admin, pr.requester_id)
+      if (action === 'pay') await sharePaymentProof(admin, pr, chatId)
+      else if (chatId && action === 'clarify') await sendClarificationTelegram(chatId, pr, note)
+      else if (chatId) await sendStatusUpdateTelegram(chatId, `${outcome.title}\n${outcome.message}`)
+    } catch {
+      /* best effort */
+    }
   }
 
   // When approved, tell finance/admin it is ready to pay. The approver is left
@@ -547,10 +569,71 @@ async function notifyAfterAction(
     const title = 'Payment ready to settle'
     const message = `${ref} (${amount}) — ${pr.purpose} — was approved${pr.approver?.name ? ` by ${pr.approver.name}` : ''} and is ready for payment.`
     await notifyInApp(admin, payers.map((p) => p.id), title, message)
-    try {
-      await Promise.all(chatIdsOf(payers).map((id) => sendStatusUpdateTelegram(id, `💸 ${title}\n${message}`)))
-    } catch {
-      /* best effort */
+    if (onTelegram(pr)) {
+      try {
+        await Promise.all(chatIdsOf(payers).map((id) => sendReadyToPayTelegram(id, pr)))
+      } catch {
+        /* best effort */
+      }
     }
   }
+}
+
+// Proof of payment, most convincing first.
+const PROOF_KINDS = ['bank_screenshot', 'bank_advice', 'bpv', 'receipt', 'invoice']
+
+/** The proof of payment file for a request, downloaded from storage (or null). */
+async function loadPaymentProof(admin: SupabaseClient, requestId: string): Promise<{ data: Uint8Array; name: string; mime: string } | null> {
+  const { data: docs } = await admin
+    .from('payment_documents')
+    .select('kind, url, file_name, mime_type, created_at')
+    .eq('payment_request_id', requestId)
+    .in('kind', PROOF_KINDS)
+    .order('created_at', { ascending: false })
+  const list = (docs ?? []) as { kind: string; url: string; file_name: string; mime_type: string | null }[]
+  const doc = PROOF_KINDS.map((k) => list.find((d) => d.kind === k)).find(Boolean)
+  if (!doc) return null
+  const { data: blob, error } = await admin.storage.from(PAYMENT_BUCKET).download(doc.url)
+  if (error || !blob) return null
+  const ext = doc.file_name.split('.').pop()?.toLowerCase() ?? ''
+  const guessed = ext === 'pdf' ? 'application/pdf'
+    : ['jpg', 'jpeg'].includes(ext) ? 'image/jpeg'
+    : ext === 'png' ? 'image/png'
+    : 'application/octet-stream'
+  const mime = doc.mime_type || (blob.type && blob.type !== 'application/octet-stream' ? blob.type : guessed)
+  return { data: new Uint8Array(await blob.arrayBuffer()), name: doc.file_name, mime }
+}
+
+/**
+ * A purchase was paid: send the bank screenshot (or other proof) to the
+ * requester and to the linked company group, asking for the supplier receipt.
+ * Falls back to text when there is no file.
+ */
+async function sharePaymentProof(admin: SupabaseClient, pr: PaymentRequest, requesterChat: number | null) {
+  const proof = await loadPaymentProof(admin, pr.id)
+  const needsReceipt = !pr.receipt_status || ['pending', 'declared_rejected'].includes(pr.receipt_status)
+  const toRequester = [
+    `💵 Paid: ${pr.reference} — ${formatETB(pr.amount, pr.currency)}`,
+    pr.purpose,
+    pr.payer?.name ? `Paid by ${pr.payer.name}${pr.transaction_ref ? ` · ref ${pr.transaction_ref}` : ''}` : '',
+    needsReceipt ? `\nNow send the supplier receipt: a photo captioned ${pr.reference}.` : '',
+  ].filter(Boolean).join('\n')
+
+  let groups: { chat_id: number }[] = []
+  try {
+    const { data } = await admin.from('telegram_groups').select('chat_id')
+    groups = (data ?? []) as { chat_id: number }[]
+  } catch {
+    /* table missing before migration 0008 */
+  }
+  const groupText = paidGroupNotice(pr)
+  const sends: Promise<unknown>[] = []
+  if (requesterChat) {
+    sends.push(proof ? sendFileTelegram(requesterChat, proof, toRequester) : sendStatusUpdateTelegram(requesterChat, toRequester))
+  }
+  for (const g of groups) {
+    const chat = Number(g.chat_id)
+    sends.push(proof ? sendFileTelegram(chat, proof, groupText) : sendStatusUpdateTelegram(chat, groupText))
+  }
+  await Promise.all(sends)
 }

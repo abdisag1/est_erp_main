@@ -20,6 +20,11 @@ import { createClient as createAdmin, type SupabaseClient } from '@supabase/supa
 import { createPaymentRequest, performAction, attachDocument, formatETB } from '@/lib/finance-actions'
 import { PAYMENT_BUCKET, ensurePaymentBucket } from '@/lib/finance-storage'
 import {
+  isGroupChat, ownCommand, findReferences, guessDocKind, canAttachTo,
+  FINANCE_ROLES, GROUP_ADMIN_ROLES,
+} from '@/lib/telegram/group'
+import {
+  DOCUMENT_KIND_LABELS,
   PAYMENT_STATUS_LABELS,
   type PaymentRequest,
   type PaymentAction,
@@ -44,10 +49,26 @@ interface AwaitingReply {
   reference: string
   attached: number
 }
+/** Payer tapped 💵 Mark paid: collect proof and references, then settle. */
+interface SettleFlow {
+  requestId: string
+  reference: string
+  step: 'proof' | 'ftref' | 'bpv' | 'wht'
+  hasProof: boolean
+  transactionRef?: string | null
+  bpv?: string
+  wht?: string
+  needsBpv: boolean
+  needsWht: boolean
+  hadMethod: boolean
+  chatId: number
+  messageId: number
+}
 interface SessionData {
   pay?: PayFlow
   awaitingReason?: AwaitingReason
   awaitingReply?: AwaitingReply
+  settle?: SettleFlow
 }
 
 interface ProfileRow {
@@ -129,6 +150,34 @@ async function buildBot(): Promise<Bot<BotContext>> {
 
   const bot = new Bot<BotContext>(token)
 
+  // ── Groups: housekeeping, then stay quiet ─────────────────────────────────
+  // Runs before the session store so ordinary group chatter costs nothing.
+  bot.use(async (ctx, next) => {
+    // Bot removed from a group → forget the link.
+    const member = ctx.myChatMember
+    if (member) {
+      if (['left', 'kicked'].includes(member.new_chat_member.status)) {
+        await admin().from('telegram_groups').delete().eq('chat_id', member.chat.id)
+      }
+      return
+    }
+    // A group upgraded to a supergroup gets a new id.
+    const migrateTo = ctx.message?.migrate_to_chat_id
+    if (migrateTo && ctx.chat) {
+      await admin().from('telegram_groups').update({ chat_id: migrateTo }).eq('chat_id', ctx.chat.id)
+      return
+    }
+    if (!isGroupChat(ctx.chat?.type)) return next()
+
+    // In a group the bot only reacts to commands and to photos/files whose
+    // caption names a payment request. Everything else is ignored.
+    if (ctx.callbackQuery) { await ctx.answerCallbackQuery(); return }
+    const msg = ctx.message
+    if (!msg) return
+    if (ownCommand(msg.text, ctx.me.username ?? '')) return next()
+    if ((msg.photo || msg.document) && findReferences(msg.caption).length) return next()
+  })
+
   bot.use(session({
     initial: (): SessionData => ({}),
     storage: supabaseSessionStorage(),
@@ -137,6 +186,15 @@ async function buildBot(): Promise<Bot<BotContext>> {
 
   // ── /start — open to everyone (explains linking) ──────────────────────────
   bot.command('start', async (ctx) => {
+    if (isGroupChat(ctx.chat.type)) {
+      await ctx.reply(
+        'In this group I attach files to payment requests: post a photo or file with the ' +
+        'request reference in the caption, e.g. "PR-2026-000014 receipt".\n\n' +
+        'Raise requests, approve and check status in a private chat with me.',
+        { reply_markup: privateChatButton(ctx) }
+      )
+      return
+    }
     await ctx.reply(
       'Welcome to the Ever Spark finance bot.\n\n' +
       'To use it, link your ERP account:\n' +
@@ -144,7 +202,9 @@ async function buildBot(): Promise<Bot<BotContext>> {
       '2. Generate a link code.\n' +
       '3. Send it here as:  /link <code>\n\n' +
       'Once linked you can raise payment requests with /pay, check them with /status, ' +
-      'and approve requests from inline buttons.'
+      'and approve requests from inline buttons.\n\n' +
+      'To add a receipt or bank screenshot to a request, send the photo or file with its ' +
+      'reference in the caption, e.g. "PR-2026-000014 receipt" — here or in the company group.'
     )
   })
 
@@ -152,6 +212,11 @@ async function buildBot(): Promise<Bot<BotContext>> {
   bot.command('link', async (ctx) => {
     const tgId = ctx.from?.id
     if (!tgId) return
+    if (isGroupChat(ctx.chat.type)) {
+      await ctx.reply('Send /link with your code to me in a private chat, not in the group.',
+        { reply_markup: privateChatButton(ctx) })
+      return
+    }
     const code = (ctx.match ?? '').trim().toUpperCase()
     if (!code) {
       await ctx.reply('Usage: /link <code>. Generate a code in the ERP under Settings → Telegram.')
@@ -188,11 +253,51 @@ async function buildBot(): Promise<Bot<BotContext>> {
     if (!profile) {
       // Only answer button taps / messages; stay quiet otherwise.
       if (ctx.callbackQuery) await ctx.answerCallbackQuery('Link your ERP account first (/start).')
-      else if (ctx.message) await ctx.reply('Your Telegram is not linked yet. Send /start to learn how.')
+      else if (ctx.message && isGroupChat(ctx.chat?.type)) {
+        await ctx.reply('Your Telegram is not linked to the ERP yet. Open a private chat with me and send /start.',
+          { reply_markup: privateChatButton(ctx), reply_parameters: { message_id: ctx.message.message_id } })
+      } else if (ctx.message) await ctx.reply('Your Telegram is not linked yet. Send /start to learn how.')
       return
     }
     ctx.profile = profile
     await next()
+  })
+
+  // ── Group-only commands: link / unlink this group ─────────────────────────
+  bot.command(['linkgroup', 'unlinkgroup'], async (ctx) => {
+    if (!isGroupChat(ctx.chat.type)) {
+      await ctx.reply('Send this inside the company Telegram group.')
+      return
+    }
+    if (!GROUP_ADMIN_ROLES.includes(ctx.profile!.role)) {
+      await ctx.reply('Only an admin or the finance manager can link or unlink this group.')
+      return
+    }
+    const db = admin()
+    if (ctx.message?.text?.startsWith('/unlinkgroup')) {
+      await db.from('telegram_groups').delete().eq('chat_id', ctx.chat.id)
+      await ctx.reply('This group is no longer linked to the ERP. I will ignore files posted here.')
+      return
+    }
+    const { error } = await db.from('telegram_groups').upsert(
+      { chat_id: ctx.chat.id, title: 'title' in ctx.chat ? ctx.chat.title : null, linked_by: ctx.profile!.id },
+      { onConflict: 'chat_id' }
+    )
+    if (error) { await ctx.reply(`Could not link this group: ${error.message}`); return }
+    await ctx.reply(
+      '✅ This group is linked to the ERP.\n\n' +
+      '• Post a receipt, invoice or bank screenshot with the request reference in the caption ' +
+      '(e.g. "PR-2026-000014 receipt") and I will attach it to that request and file it to Drive.\n' +
+      '• I will post here when a payment is paid, asking for the receipt.\n' +
+      '• Requests, approvals and amounts stay in private chats.'
+    )
+  })
+
+  // ── In groups, personal commands move to the private chat ─────────────────
+  bot.command(['pay', 'status', 'cancel', 'skip'], async (ctx, next) => {
+    if (!isGroupChat(ctx.chat.type)) return next()
+    await ctx.reply('Use that in a private chat with me, so your requests stay private.',
+      { reply_markup: privateChatButton(ctx), reply_parameters: { message_id: ctx.msgId! } })
   })
 
   // ── /cancel — abort an in-progress flow ───────────────────────────────────
@@ -200,12 +305,14 @@ async function buildBot(): Promise<Bot<BotContext>> {
     ctx.session.pay = undefined
     ctx.session.awaitingReason = undefined
     ctx.session.awaitingReply = undefined
+    ctx.session.settle = undefined
     await ctx.reply('Cancelled.')
   })
 
   // ── /pay — start the request flow ─────────────────────────────────────────
   bot.command('pay', async (ctx) => {
     ctx.session.awaitingReply = undefined
+    ctx.session.settle = undefined
     ctx.session.pay = { step: 'amount' }
     await ctx.reply('How much is the payment, in ETB? (e.g. 12500)')
   })
@@ -233,6 +340,18 @@ async function buildBot(): Promise<Bot<BotContext>> {
 
   // ── /skip — skip the project step or the document step ────────────────────
   bot.command('skip', async (ctx) => {
+    const st = ctx.session.settle
+    if (st) {
+      if (st.step === 'proof' && st.hasProof) { await settleNext(ctx); return }
+      if (st.step === 'proof') {
+        await ctx.reply('A bank screenshot (or other proof of payment) is required before marking it paid. Send it, or /cancel.')
+        return
+      }
+      if (st.step === 'ftref') { st.transactionRef = null; await settleNext(ctx); return }
+      await ctx.reply(st.step === 'bpv' ? 'The BPV / cheque number is required for payments over 30,000 ETB.' : 'The withholding receipt number is required.')
+      return
+    }
+
     const pay = ctx.session.pay
     if (pay?.step === 'project') {
       pay.projectId = null
@@ -270,6 +389,10 @@ async function buildBot(): Promise<Bot<BotContext>> {
         await startReply(ctx, requestId)
         return
       }
+      if (action === 'pay') {
+        await startSettle(ctx, requestId)
+        return
+      }
       await handleApprovalCallback(ctx, action as PaymentAction, requestId)
       return
     }
@@ -279,6 +402,8 @@ async function buildBot(): Promise<Bot<BotContext>> {
 
   // ── Text messages — drive the amount/purpose steps and reason replies ─────
   bot.on('message:text', async (ctx) => {
+    // Conversations (/pay steps, reasons, answers) only happen in private chats.
+    if (ctx.chat.type !== 'private') return
     // A pending reject/clarify reason takes priority.
     const ar = ctx.session.awaitingReason
     if (ar) {
@@ -290,6 +415,21 @@ async function buildBot(): Promise<Bot<BotContext>> {
     // A pending clarification answer comes next.
     if (ctx.session.awaitingReply) {
       await sendReply(ctx, ctx.message.text)
+      return
+    }
+
+    // Mark paid: the typed references.
+    const st = ctx.session.settle
+    if (st) {
+      const text = ctx.message.text.trim()
+      if (st.step === 'proof') {
+        await ctx.reply('First send the bank screenshot as a photo or file (or /skip if it is already attached).')
+        return
+      }
+      if (st.step === 'ftref') st.transactionRef = text
+      else if (st.step === 'bpv') st.bpv = text
+      else if (st.step === 'wht') st.wht = text
+      await settleNext(ctx)
       return
     }
 
@@ -316,6 +456,35 @@ async function buildBot(): Promise<Bot<BotContext>> {
 
   // ── Photo / document during the document step ─────────────────────────────
   bot.on(['message:photo', 'message:document'], async (ctx) => {
+    if (isGroupChat(ctx.chat.type)) {
+      await attachByReference(bot, ctx)
+      return
+    }
+
+    // Mark paid: the bank screenshot.
+    const st = ctx.session.settle
+    if (st) {
+      if (st.step !== 'proof') {
+        await ctx.reply('Proof is already attached. Type the requested number, or /cancel.')
+        return
+      }
+      const fileId = ctx.message.photo?.at(-1)?.file_id ?? ctx.message.document?.file_id
+      const fileName = ctx.message.document?.file_name ?? `${st.reference}-bank-${Date.now()}.jpg`
+      try {
+        const path = await uploadTelegramFile(bot, fileId!, fileName, st.requestId, ctx.profile!.id)
+        await attachDocument({
+          requestId: st.requestId, kind: 'bank_screenshot', url: path, fileName, uploadedBy: ctx.profile!.id,
+          mimeType: ctx.message.document?.mime_type ?? (ctx.message.photo ? 'image/jpeg' : null),
+        })
+      } catch {
+        await ctx.reply('I could not save that file. Please send it again.')
+        return
+      }
+      st.hasProof = true
+      await settleNext(ctx)
+      return
+    }
+
     // Supporting file for a clarification answer; a caption is the answer.
     const ar = ctx.session.awaitingReply
     if (ar) {
@@ -336,8 +505,18 @@ async function buildBot(): Promise<Bot<BotContext>> {
     }
 
     const pay = ctx.session.pay
-    if (!pay || pay.step !== 'document') return
-    await submitRequest(bot, ctx)
+    if (pay?.step === 'document') {
+      await submitRequest(bot, ctx)
+      return
+    }
+    if (pay) return // mid-/pay on another step: ignore stray files
+
+    // Otherwise: a file for an existing request, named in the caption.
+    if (findReferences(ctx.message.caption).length) {
+      await attachByReference(bot, ctx)
+      return
+    }
+    await ctx.reply('To add this to a payment request, send it again with the reference in the caption, e.g. "PR-2026-000014 receipt".')
   })
 
   bot.catch((err) => {
@@ -349,6 +528,80 @@ async function buildBot(): Promise<Bot<BotContext>> {
 }
 
 // ── Helpers that need the bot or ctx ────────────────────────────────────────
+
+/** A button that opens a private chat with the bot. */
+function privateChatButton(ctx: BotContext): InlineKeyboard {
+  return new InlineKeyboard().url('Open private chat', `https://t.me/${ctx.me.username}`)
+}
+
+/**
+ * A photo or file whose caption names a payment request ("PR-2026-000014
+ * receipt"): attach it to that request and file it to Drive. Works in private
+ * chats and in linked groups. Replies to the message so the group can see it
+ * landed; no amounts are posted.
+ */
+async function attachByReference(bot: Bot<BotContext>, ctx: BotContext) {
+  const msg = ctx.message!
+  const replyTo = { reply_parameters: { message_id: msg.message_id } }
+  const inGroup = isGroupChat(ctx.chat?.type)
+  const refs = findReferences(msg.caption)
+  if (!refs.length) return
+  if (refs.length > 1) {
+    await ctx.reply(`That caption names ${refs.length} requests. Post the file once per request, with one reference each.`, replyTo)
+    return
+  }
+
+  const db = admin()
+  if (inGroup) {
+    const { data: linked } = await db.from('telegram_groups').select('chat_id').eq('chat_id', ctx.chat!.id).maybeSingle()
+    if (!linked) {
+      await ctx.reply('This group is not linked to the ERP yet, so I did not save that. An admin or the finance manager can send /linkgroup here.', replyTo)
+      return
+    }
+  }
+
+  const ref = refs[0]
+  const { data: pr } = await db
+    .from('payment_requests')
+    .select('id, reference, status, category, requester_id, project:projects(lead_id)')
+    .eq('reference', ref)
+    .maybeSingle()
+  if (!pr) {
+    await ctx.reply(`I could not find ${ref}. Check the reference and post it again.`, replyTo)
+    return
+  }
+
+  // Only purchases are shared in the group; anything else stays private.
+  if (inGroup && (pr.category ?? 'purchase') !== 'purchase') {
+    await ctx.reply(`Not saved here. Send files for ${ref} to me in a private chat.`,
+      { ...replyTo, reply_markup: privateChatButton(ctx) })
+    return
+  }
+
+  const profile = ctx.profile!
+  const project = (Array.isArray(pr.project) ? pr.project[0] : pr.project) as { lead_id: string | null } | null
+  const allowed = canAttachTo(profile, { requester_id: pr.requester_id, status: pr.status, project_lead_id: project?.lead_id })
+  if (!allowed.ok) {
+    await ctx.reply(`Not saved to ${ref}: ${allowed.reason}.`, replyTo)
+    return
+  }
+
+  const kind = guessDocKind(msg.caption ?? '', { isFinance: FINANCE_ROLES.includes(profile.role), status: pr.status })
+  const fileId = msg.photo?.at(-1)?.file_id ?? msg.document?.file_id
+  const fileName = msg.document?.file_name ?? `${ref}-${kind}-${Date.now()}.jpg`
+  try {
+    const path = await uploadTelegramFile(bot, fileId!, fileName, pr.id, profile.id)
+    await attachDocument({ requestId: pr.id, kind, url: path, fileName, uploadedBy: profile.id, mimeType: msg.document?.mime_type ?? (msg.photo ? 'image/jpeg' : null) })
+  } catch {
+    await ctx.reply(`I could not save that file to ${ref}. Please try again.`, replyTo)
+    return
+  }
+  await ctx.reply(
+    `📎 Saved to ${ref} as ${DOCUMENT_KIND_LABELS[kind]}.` +
+    (kind === 'receipt' ? ' Finance will record the receipt number.' : ''),
+    replyTo
+  )
+}
 async function projectKeyboard(): Promise<InlineKeyboard> {
   const { data } = await admin()
     .from('projects')
@@ -429,6 +682,107 @@ async function handleApprovalCallback(ctx: BotContext, action: PaymentAction, re
   await ctx.answerCallbackQuery()
 }
 
+/** Payer tapped 💵 Mark paid on a "Ready to pay" message. */
+async function startSettle(ctx: BotContext, requestId: string) {
+  const profile = ctx.profile!
+  if (!FINANCE_ROLES.includes(profile.role)) {
+    await ctx.answerCallbackQuery('Only finance or admin can mark a payment as paid.')
+    return
+  }
+  const db = admin()
+  const { data: pr } = await db
+    .from('payment_requests')
+    .select('id, reference, status, approved_by, requires_check, bpv_number, wht_amount, wht_receipt_number, payment_method, amount, currency, net_payable')
+    .eq('id', requestId)
+    .maybeSingle()
+  if (!pr) { await ctx.answerCallbackQuery('Request not found.'); return }
+  if (!['approved', 'processing'].includes(pr.status)) {
+    await ctx.answerCallbackQuery(`${pr.reference} is ${pr.status}, not waiting for payment.`)
+    return
+  }
+  if (pr.approved_by === profile.id) {
+    await ctx.answerCallbackQuery({ text: 'You approved this request, so someone else must pay it (segregation of duties).', show_alert: true })
+    return
+  }
+  const { count } = await db
+    .from('payment_documents')
+    .select('id', { count: 'exact', head: true })
+    .eq('payment_request_id', pr.id)
+    .in('kind', ['bank_screenshot', 'bank_advice', 'bpv', 'receipt', 'invoice'])
+
+  ctx.session.pay = undefined
+  ctx.session.awaitingReason = undefined
+  ctx.session.awaitingReply = undefined
+  ctx.session.settle = {
+    requestId: pr.id,
+    reference: pr.reference,
+    step: 'proof',
+    hasProof: (count ?? 0) > 0,
+    needsBpv: pr.requires_check && !pr.bpv_number,
+    needsWht: Number(pr.wht_amount) > 0 && !pr.wht_receipt_number,
+    hadMethod: !!pr.payment_method,
+    chatId: ctx.chat?.id ?? 0,
+    messageId: ctx.callbackQuery?.message?.message_id ?? 0,
+  }
+  await ctx.answerCallbackQuery()
+  const net = Number(pr.net_payable ?? pr.amount)
+  await ctx.reply(
+    `Paying ${pr.reference}: ${formatETB(net, pr.currency)} to the supplier.\n\n` +
+    `Send the bank transfer screenshot (photo or PDF).` +
+    ((count ?? 0) > 0 ? ' A proof is already attached, so you can /skip this.' : '') +
+    `\n/cancel to stop.`
+  )
+}
+
+/** Ask for the next missing item, or settle when everything is in. */
+async function settleNext(ctx: BotContext) {
+  const st = ctx.session.settle!
+  if (st.step === 'proof') {
+    st.step = 'ftref'
+    await ctx.reply('Type the bank transfer reference (e.g. FT24123ABC45), or /skip if there is none (cheque, cash).')
+    return
+  }
+  if (st.step === 'ftref' && st.needsBpv) {
+    st.step = 'bpv'
+    await ctx.reply('Type the BPV / cheque number (required over 30,000 ETB).')
+    return
+  }
+  if ((st.step === 'ftref' || st.step === 'bpv') && st.needsWht) {
+    st.step = 'wht'
+    await ctx.reply('Type the withholding receipt number you issued to the supplier.')
+    return
+  }
+
+  const profile = ctx.profile!
+  const result = await performAction({
+    requestId: st.requestId,
+    actorId: profile.id,
+    actorRole: profile.role,
+    action: 'pay',
+    transactionRef: st.transactionRef ?? null,
+    bpvNumber: st.bpv ?? null,
+    whtReceiptNumber: st.wht ?? null,
+    paymentMethod: st.transactionRef && !st.hadMethod ? 'bank_transfer' : null,
+  })
+  ctx.session.settle = undefined
+
+  if (!result.ok) {
+    await ctx.reply(`Not marked paid: ${result.error ?? 'unknown error'}\nTap 💵 Mark paid again to retry (the screenshot is kept).`)
+    return
+  }
+  const pr = result.request as PaymentRequest
+  const done = `${outcomeLine(pr, 'pay', profile.name)}${pr.transaction_ref ? `\nRef: ${pr.transaction_ref}` : ''}`
+  try {
+    if (st.chatId && st.messageId) await ctx.api.editMessageText(st.chatId, st.messageId, done)
+  } catch {
+    /* message too old to edit */
+  }
+  await ctx.reply(
+    `✅ ${pr.reference} marked paid.` +
+    (pr.category === 'purchase' ? ' The proof of payment is being sent to the requester and the company group.' : '')
+  )
+}
+
 /** Requester tapped 💬 Reply on a clarification message. */
 async function startReply(ctx: BotContext, requestId: string) {
   const profile = ctx.profile!
@@ -447,6 +801,7 @@ async function startReply(ctx: BotContext, requestId: string) {
   }
   ctx.session.pay = undefined
   ctx.session.awaitingReason = undefined
+  ctx.session.settle = undefined
   ctx.session.awaitingReply = { requestId: pr.id, reference: pr.reference, attached: 0 }
   await ctx.answerCallbackQuery()
   await ctx.reply(

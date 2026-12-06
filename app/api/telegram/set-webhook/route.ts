@@ -33,7 +33,8 @@ export async function POST() {
     body: JSON.stringify({
       url: webhookUrl,
       secret_token: secret || undefined,
-      allowed_updates: ['message', 'callback_query'],
+      // my_chat_member: learn when the bot is removed from a linked group.
+      allowed_updates: ['message', 'callback_query', 'my_chat_member'],
       drop_pending_updates: true,
     }),
   })

@@ -41,6 +41,53 @@ async function call(method: string, body: Record<string, unknown>): Promise<void
   }
 }
 
+/**
+ * Send a file (bank screenshot, receipt) with a caption. Images go as photos so
+ * they show inline; anything else (PDF) as a document.
+ */
+export async function sendFileTelegram(
+  chatId: number,
+  file: { data: Uint8Array; name: string; mime: string },
+  caption: string,
+  replyMarkup?: Record<string, unknown>
+): Promise<boolean> {
+  if (!TOKEN) return false
+  const asPhoto = /^image\/(jpeg|png|webp)$/.test(file.mime)
+  const form = new FormData()
+  form.append('chat_id', String(chatId))
+  form.append('caption', caption.slice(0, 1024))
+  if (replyMarkup) form.append('reply_markup', JSON.stringify(replyMarkup))
+  form.append(asPhoto ? 'photo' : 'document', new Blob([new Uint8Array(file.data)], { type: file.mime }), file.name)
+  try {
+    const res = await fetch(api(asPhoto ? 'sendPhoto' : 'sendDocument'), { method: 'POST', body: form })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+/** Tell a payer an approved request is ready, with a 💵 Mark paid button. */
+export async function sendReadyToPayTelegram(chatId: number, pr: PaymentRequest): Promise<void> {
+  const wht = Number(pr.wht_amount ?? 0)
+  const lines = [
+    `💸 Ready to pay`,
+    ``,
+    `${pr.reference ?? ''} — ${money(pr.amount, pr.currency)}`,
+    pr.purpose,
+  ]
+  if (pr.requester?.name) lines.push(`Requested by: ${pr.requester.name}`)
+  if (pr.approver?.name) lines.push(`Approved by: ${pr.approver.name}`)
+  if (wht > 0) lines.push(`Pay the supplier ${money(Number(pr.net_payable ?? pr.amount), pr.currency)} (withholding ${money(wht, pr.currency)}).`)
+  if (pr.requires_check) lines.push(`⚠️ Over 30,000 ETB: a BPV / cheque number is needed.`)
+  lines.push(``, `After paying, tap Mark paid and send the bank screenshot.`)
+  await call('sendMessage', {
+    chat_id: chatId,
+    text: lines.join('\n'),
+    disable_web_page_preview: true,
+    reply_markup: { inline_keyboard: [[{ text: '💵 Mark paid', callback_data: `fin:pay:${pr.id}` }]] },
+  })
+}
+
 /** Plain (unformatted) status message — avoids MarkdownV2 escaping pitfalls. */
 export async function sendStatusUpdateTelegram(chatId: number, text: string): Promise<void> {
   await call('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true })

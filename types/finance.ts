@@ -35,6 +35,31 @@ export type DocumentKind =
 
 export type SourceChannel = 'web' | 'telegram'
 
+/**
+ * Purchases go through Telegram and are shared in the company group.
+ * The others are sensitive: web app only, never posted to the group.
+ */
+export type PaymentCategory = 'purchase' | 'per_diem' | 'accommodation' | 'payroll' | 'other'
+
+export const PAYMENT_CATEGORY_LABELS: Record<PaymentCategory, string> = {
+  purchase: 'Purchase',
+  per_diem: 'Per diem',
+  accommodation: 'Accommodation',
+  payroll: 'Payroll',
+  other: 'Other',
+}
+
+/**
+ * Can someone with `actorRole` approve a request routed to `routedRole`?
+ * The routed role itself, the finance manager for anything routed to finance,
+ * and the admin (who then may not pay it).
+ */
+export function canApproveRoute(actorRole: string, routedRole: string | null | undefined): boolean {
+  const routed = routedRole || 'finance'
+  if (actorRole === 'admin' || actorRole === routed) return true
+  return actorRole === 'finance_manager' && routed === 'finance'
+}
+
 // Actions the status machine understands (web PATCH + Telegram callbacks).
 export type PaymentAction =
   | 'approve'
@@ -112,6 +137,7 @@ export interface PaymentRequest {
   posted_at: string | null
   external_journal_ref: string | null
   source_channel: SourceChannel
+  category: PaymentCategory
   supply_type: SupplyType | null
   amount_before_vat: number | null
   vat_amount: number

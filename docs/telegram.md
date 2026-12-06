@@ -18,6 +18,8 @@ trail are identical regardless of channel.
    pay - Raise a new payment request
    status - Show your open requests
    cancel - Cancel the current step
+   linkgroup - (in the company group) Link this group to the ERP
+   unlinkgroup - (in the company group) Unlink this group
    ```
 
 ## 2. Environment variables
@@ -50,7 +52,7 @@ Once the app is deployed with the variables above, register the webhook. Either:
     -d '{
       "url": "https://YOUR_SITE/api/telegram/webhook",
       "secret_token": "YOUR_WEBHOOK_SECRET",
-      "allowed_updates": ["message", "callback_query"]
+      "allowed_updates": ["message", "callback_query", "my_chat_member"]
     }'
   ```
 
@@ -81,6 +83,78 @@ Telegram-supplied name.
   short reason. The action enforces the same role + segregation-of-duties +
   status rules as the web app and is written to `payment_events`.
 - **Track:** `/status` lists your open requests.
+- **Answer a clarification:** tap **💬 Reply** on the clarification message and
+  send the answer (a photo or file can go first; a caption counts as the answer).
+- **Add a file to a request:** send a photo or file with the reference in the
+  caption, e.g. `PR-2026-000014 receipt`. Works in a private chat and in the
+  linked company group.
+
+## Purchases only
+
+Every payment request has a category. **Purchases** go through Telegram and
+the company group. **Per diem, accommodation, payroll and other** are raised on
+the web app: their notifications are in-app only, the bot never posts them, and
+a file captioned with their reference in the group is refused.
+
+## Approving and paying
+
+- Up to ETB 50,000 → **finance** approves (the finance manager may too).
+- Over ETB 50,000 → the **finance manager** approves.
+- The **GM pays**. The person who approved a request can never pay it; the GM
+  can still approve in an emergency, but then someone else pays.
+
+When a purchase is approved, finance and the GM (except the approver) get
+**💸 Ready to pay** with a **💵 Mark paid** button. Tapping it:
+
+1. asks for the **bank transfer screenshot** (photo or PDF) → saved as proof,
+   filed to Drive;
+2. asks for the **transfer reference** (FT…; `/skip` for cheque or cash);
+3. asks for the **BPV / cheque number** when over ETB 30,000, and the
+   **withholding receipt number** when tax is withheld;
+4. marks it paid and sends the screenshot to the **requester** and to the
+   **company group**, asking the requester for the supplier receipt.
+
+Paying on the web app shares the screenshot the same way.
+
+## 6. Group mode (the company group)
+
+Approvals, amounts and `/pay` stay in private chats. In the company group the
+bot only:
+
+- attaches photos/files whose caption names a request (`PR-2026-000014 receipt`,
+  `PR-2026-000014 bank transfer`) and replies "📎 Saved to … as …";
+- posts a short notice when a payment is paid, asking the requester for the
+  receipt (no amounts);
+- answers its own commands (`/pay`, `/status` point people to the private chat).
+
+Everything else in the group is ignored, and groups that are not linked are
+ignored.
+
+**Document type** comes from the caption: *receipt, invoice, proforma, bank /
+transfer / screenshot / FT…, WHT / withholding, BPV, contract, GRN*. With no
+keyword: finance posting on an approved/paid request → bank transfer
+screenshot; anyone else → receipt (proforma before approval).
+
+**Who can attach:** the requester, the project lead, and finance / finance
+manager / admin. One reference per caption; in an album only the captioned
+photo is saved, so caption each photo.
+
+### Set it up (once)
+
+1. Run migration `0008_telegram_groups.sql`.
+2. BotFather → `/setprivacy` → pick the bot → **Disable**. Without this the bot
+   never sees photos posted in the group. (The bot still ignores everything
+   that is not a command or a captioned file with a reference.)
+3. Add the bot to the company group. If it was already in the group, **remove
+   it and add it again**: the privacy change only applies on re-adding.
+4. In the group, the GM or finance manager (linked accounts) sends `/linkgroup`.
+5. Re-register the webhook (`POST /api/telegram/set-webhook`) so Telegram tells
+   the ERP when the bot is removed from a group.
+6. Optional but recommended: BotFather → `/setjoingroups` → **Disable**, so
+   nobody can add the bot to other groups.
+
+`/unlinkgroup` (GM or finance manager) stops the bot working in that group.
+Removing the bot from the group also unlinks it.
 
 ## Security notes
 

@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils'
 import { StatusBadge, ReceiptBadge, DeclarationBadge, formatMoney } from '@/components/finance/shared'
 import { DeclarationModal } from '@/components/finance/DeclarationModal'
 import {
-  DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS,
+  DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_CATEGORY_LABELS, canApproveRoute,
   type PaymentRequest, type PaymentDocument, type PaymentEvent,
   type DocumentKind, type PaymentMethod, type SupplierReceipt, type PaymentDeclaration,
 } from '@/types/finance'
@@ -85,7 +85,7 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
 
   const canApprove = ['finance', 'finance_manager', 'admin'].includes(currentUser.role)
   const isApproverForThis = detail
-    ? currentUser.role === detail.current_approver_role || currentUser.role === 'admin'
+    ? canApproveRoute(currentUser.role, detail.current_approver_role)
     : false
   const isRequester = detail?.requester_id === currentUser.id
 
@@ -202,6 +202,7 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
           {/* Meta grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-xs">
             <Meta label="Requested by" value={detail.requester?.name} />
+            <Meta label="Category" value={PAYMENT_CATEGORY_LABELS[detail.category] ?? detail.category} />
             <Meta label="Project" value={detail.project?.name ?? '—'} />
             <Meta label="Cost center" value={detail.cost_center ? `${detail.cost_center.code}` : '—'} />
             <Meta label="Account" value={detail.coa_code ?? '—'} />
