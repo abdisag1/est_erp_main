@@ -18,6 +18,7 @@ import type {
 import {
   notifyApproversTelegram,
   notifyFinanceOfNewTelegram,
+  sendClarificationTelegram,
   sendStatusUpdateTelegram,
 } from '@/lib/telegram/notify'
 import { after } from 'next/server'
@@ -159,6 +160,49 @@ async function notifyApproversOfNew(admin: SupabaseClient, pr: PaymentRequest) {
     await Promise.all([
       approverChats.length ? notifyApproversTelegram(pr, approverChats) : null,
       informedChats.length ? notifyFinanceOfNewTelegram(pr, informedChats) : null,
+    ])
+  } catch {
+    /* best effort */
+  }
+}
+
+/** The latest clarification question asked on a request, and who asked it. */
+async function lastClarifyQuestion(admin: SupabaseClient, requestId: string): Promise<{ question: string | null; askedBy: string | null }> {
+  const { data } = await admin
+    .from('payment_events')
+    .select('note, actor_id')
+    .eq('payment_request_id', requestId)
+    .eq('action', 'clarify')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  return { question: (data?.note as string | null) ?? null, askedBy: (data?.actor_id as string | null) ?? null }
+}
+
+/**
+ * The requester answered, so the request is back in the queue. Everyone who
+ * can approve it, plus whoever asked, gets the question and the answer; on
+ * Telegram the approvers get fresh Approve / Clarify / Reject buttons.
+ */
+async function notifyApproversOfReply(admin: SupabaseClient, pr: PaymentRequest, answer: string) {
+  const { question, askedBy } = await lastClarifyQuestion(admin, pr.id)
+  const team = await financeTeam(admin, [pr.requester_id])
+  const { approvers } = splitNewRequestAudience(pr, team)
+  const asker = team.find((m) => m.id === askedBy)
+  const audience = asker && !approvers.includes(asker) ? [...approvers, asker] : approvers
+  const canApprove = new Set(approvers.map((a) => a.id))
+
+  const requesterName = pr.requester?.name ?? 'The requester'
+  await notifyInApp(admin, audience.map((a) => a.id), 'Clarification answered',
+    `${requesterName} answered on ${pr.reference} (${formatETB(pr.amount, pr.currency)}): ${answer}`)
+
+  try {
+    const withButtons = chatIdsOf(audience.filter((m) => canApprove.has(m.id)))
+    const without = chatIdsOf(audience.filter((m) => !canApprove.has(m.id)))
+    const plain = `💬 ${requesterName} answered on ${pr.reference}\n\n${question ? `Question: ${question}\n` : ''}Answer: ${answer}`
+    await Promise.all([
+      withButtons.length ? notifyApproversTelegram(pr, withButtons, { question, answer }) : null,
+      ...without.map((id) => sendStatusUpdateTelegram(id, plain)),
     ])
   } catch {
     /* best effort */
@@ -336,6 +380,18 @@ function checkGuards(pr: PaymentRequest, input: PerformActionInput): ActionResul
       }
       return null
     }
+    case 'reply': {
+      if (pr.status !== 'clarification') {
+        return fail(400, `Only a request waiting for clarification can be answered (current status: "${pr.status}").`)
+      }
+      if (actorId !== pr.requester_id) {
+        return fail(403, 'Only the requester can answer a clarification.')
+      }
+      if (!input.reason?.trim()) {
+        return fail(400, 'Write your answer to the question.')
+      }
+      return null
+    }
     case 'cancel': {
       if (!['draft', 'submitted', 'clarification'].includes(pr.status)) {
         return fail(400, `Only requests that are not yet approved can be cancelled (current status: "${pr.status}").`)
@@ -395,6 +451,11 @@ export async function performAction(input: PerformActionInput): Promise<ActionRe
     case 'post':
       patch = { status: 'posted', posted_by: input.actorId, posted_at: now }
       note = note || 'Posted to the interim book of record'
+      break
+    case 'reply':
+      // Back in the approvers' queue, with the answer in the audit trail.
+      patch = { status: 'submitted' }
+      note = input.reason!.trim()
       break
     case 'cancel':
       patch = { status: 'cancelled' }
@@ -456,16 +517,25 @@ async function notifyAfterAction(
       message: `${ref} (${amount}) has been posted to the books.`,
     },
     cancel: null,
+    reply: null,
+  }
+
+  if (action === 'reply') {
+    await notifyApproversOfReply(admin, pr, note ?? '')
+    return
   }
 
   const outcome = outcomes[action]
   if (!outcome) return
 
-  // Notify the requester in-app + Telegram.
-  await notifyInApp(admin, [pr.requester_id], outcome.title, outcome.message)
+  // Notify the requester in-app + Telegram. A clarification comes with a
+  // Reply button so they can answer straight from the chat.
+  await notifyInApp(admin, [pr.requester_id], outcome.title,
+    action === 'clarify' ? `${outcome.message} Open the request and press Reply to answer.` : outcome.message)
   try {
     const chatId = await telegramIdForUser(admin, pr.requester_id)
-    if (chatId) await sendStatusUpdateTelegram(chatId, `${outcome.title}\n${outcome.message}`)
+    if (chatId && action === 'clarify') await sendClarificationTelegram(chatId, pr, note)
+    else if (chatId) await sendStatusUpdateTelegram(chatId, `${outcome.title}\n${outcome.message}`)
   } catch {
     /* best effort */
   }

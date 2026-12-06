@@ -43,6 +43,7 @@ export type PaymentAction =
   | 'pay'
   | 'post'
   | 'cancel'
+  | 'reply' // requester answers a clarification → back to submitted
 
 // ── Reference data ─────────────────────────────────────────────────────────
 export interface CostCenter {

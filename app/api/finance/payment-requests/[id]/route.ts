@@ -4,7 +4,7 @@ import { performAction, PR_SELECT } from '@/lib/finance-actions'
 import { storageAdmin, signDocuments } from '@/lib/finance-storage'
 import type { PaymentAction, PaymentDocument } from '@/types/finance'
 
-const ACTIONS: PaymentAction[] = ['approve', 'reject', 'clarify', 'pay', 'post', 'cancel']
+const ACTIONS: PaymentAction[] = ['approve', 'reject', 'clarify', 'pay', 'post', 'cancel', 'reply']
 
 // GET — detail + events + documents (with signed URLs).
 export async function GET(_request: NextRequest, ctx: RouteContext<'/api/finance/payment-requests/[id]'>) {
@@ -56,7 +56,7 @@ export async function GET(_request: NextRequest, ctx: RouteContext<'/api/finance
   })
 }
 
-// PATCH — run the action machine (approve|reject|clarify|pay|post|cancel).
+// PATCH — run the action machine (approve|reject|clarify|pay|post|cancel|reply).
 export async function PATCH(request: NextRequest, ctx: RouteContext<'/api/finance/payment-requests/[id]'>) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()

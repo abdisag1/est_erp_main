@@ -38,9 +38,16 @@ interface AwaitingReason {
   messageId: number
   chatId: number
 }
+/** Requester tapped Reply on a clarification: the next text is the answer. */
+interface AwaitingReply {
+  requestId: string
+  reference: string
+  attached: number
+}
 interface SessionData {
   pay?: PayFlow
   awaitingReason?: AwaitingReason
+  awaitingReply?: AwaitingReply
 }
 
 interface ProfileRow {
@@ -192,11 +199,13 @@ async function buildBot(): Promise<Bot<BotContext>> {
   bot.command('cancel', async (ctx) => {
     ctx.session.pay = undefined
     ctx.session.awaitingReason = undefined
+    ctx.session.awaitingReply = undefined
     await ctx.reply('Cancelled.')
   })
 
   // ── /pay — start the request flow ─────────────────────────────────────────
   bot.command('pay', async (ctx) => {
+    ctx.session.awaitingReply = undefined
     ctx.session.pay = { step: 'amount' }
     await ctx.reply('How much is the payment, in ETB? (e.g. 12500)')
   })
@@ -257,6 +266,10 @@ async function buildBot(): Promise<Bot<BotContext>> {
     // Approval actions: fin:<action>:<requestId>
     if (data.startsWith('fin:')) {
       const [, action, requestId] = data.split(':')
+      if (action === 'reply') {
+        await startReply(ctx, requestId)
+        return
+      }
       await handleApprovalCallback(ctx, action as PaymentAction, requestId)
       return
     }
@@ -271,6 +284,12 @@ async function buildBot(): Promise<Bot<BotContext>> {
     if (ar) {
       ctx.session.awaitingReason = undefined
       await runApproverAction(ctx, ar.action, ar.requestId, ctx.message.text, ar)
+      return
+    }
+
+    // A pending clarification answer comes next.
+    if (ctx.session.awaitingReply) {
+      await sendReply(ctx, ctx.message.text)
       return
     }
 
@@ -297,6 +316,25 @@ async function buildBot(): Promise<Bot<BotContext>> {
 
   // ── Photo / document during the document step ─────────────────────────────
   bot.on(['message:photo', 'message:document'], async (ctx) => {
+    // Supporting file for a clarification answer; a caption is the answer.
+    const ar = ctx.session.awaitingReply
+    if (ar) {
+      const fileId = ctx.message.photo?.at(-1)?.file_id ?? ctx.message.document?.file_id
+      const fileName = ctx.message.document?.file_name ?? `telegram-${Date.now()}.jpg`
+      try {
+        const path = await uploadTelegramFile(bot, fileId!, fileName, ar.requestId, ctx.profile!.id)
+        await attachDocument({ requestId: ar.requestId, kind: 'other', url: path, fileName, uploadedBy: ctx.profile!.id })
+        ar.attached += 1
+      } catch {
+        await ctx.reply('I could not save that file. Try again, or send your answer as text.')
+        return
+      }
+      const caption = ctx.message.caption?.trim()
+      if (caption) await sendReply(ctx, caption)
+      else await ctx.reply(`📎 Attached to ${ar.reference}. Now send your answer as a text message (or /cancel).`)
+      return
+    }
+
     const pay = ctx.session.pay
     if (!pay || pay.step !== 'document') return
     await submitRequest(bot, ctx)
@@ -391,6 +429,54 @@ async function handleApprovalCallback(ctx: BotContext, action: PaymentAction, re
   await ctx.answerCallbackQuery()
 }
 
+/** Requester tapped 💬 Reply on a clarification message. */
+async function startReply(ctx: BotContext, requestId: string) {
+  const profile = ctx.profile!
+  const { data: pr } = await admin()
+    .from('payment_requests')
+    .select('id, reference, status, requester_id')
+    .eq('id', requestId)
+    .maybeSingle()
+  if (!pr || pr.requester_id !== profile.id) {
+    await ctx.answerCallbackQuery('Only the requester can answer this.')
+    return
+  }
+  if (pr.status !== 'clarification') {
+    await ctx.answerCallbackQuery(`${pr.reference} is no longer waiting for an answer.`)
+    return
+  }
+  ctx.session.pay = undefined
+  ctx.session.awaitingReason = undefined
+  ctx.session.awaitingReply = { requestId: pr.id, reference: pr.reference, attached: 0 }
+  await ctx.answerCallbackQuery()
+  await ctx.reply(
+    `Send your answer for ${pr.reference} as a text message.\n` +
+    `You can send a photo or file first (a caption counts as the answer). /cancel to stop.`
+  )
+}
+
+/** Send the requester's answer: the request goes back to the approvers. */
+async function sendReply(ctx: BotContext, answer: string) {
+  const ar = ctx.session.awaitingReply!
+  const result = await performAction({
+    requestId: ar.requestId,
+    actorId: ctx.profile!.id,
+    actorRole: ctx.profile!.role,
+    action: 'reply',
+    reason: answer,
+  })
+  ctx.session.awaitingReply = undefined
+  if (!result.ok) {
+    await ctx.reply(result.error ?? 'Could not send your answer.')
+    return
+  }
+  await ctx.reply(
+    `✅ Answer sent for ${ar.reference}` +
+    (ar.attached ? ` with ${ar.attached} file${ar.attached > 1 ? 's' : ''}` : '') +
+    `. It is back with the approvers.`
+  )
+}
+
 async function runApproverAction(
   ctx: BotContext,
   action: PaymentAction,
@@ -440,6 +526,7 @@ function outcomeLine(pr: PaymentRequest, action: PaymentAction, actorName: strin
     pay: `💵 Paid by ${actorName}`,
     post: `📘 Posted by ${actorName}`,
     cancel: `🚫 Cancelled`,
+    reply: `💬 Answered by ${actorName}`,
   }
   return `${base}\n\n${verb[action]}`
 }

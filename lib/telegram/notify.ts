@@ -46,9 +46,14 @@ export async function sendStatusUpdateTelegram(chatId: number, text: string): Pr
   await call('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true })
 }
 
-function approvalText(pr: PaymentRequest): string {
+export interface ClarificationReply {
+  question: string | null
+  answer: string
+}
+
+function approvalText(pr: PaymentRequest, reply?: ClarificationReply): string {
   const lines = [
-    `💰 *Payment request for approval*`,
+    reply ? `💬 *Clarification answered — ready for approval*` : `💰 *Payment request for approval*`,
     ``,
     `*Ref:* ${esc(pr.reference ?? '—')}`,
     `*Amount:* ${esc(money(pr.amount, pr.currency))}`,
@@ -57,7 +62,39 @@ function approvalText(pr: PaymentRequest): string {
   if (pr.requester?.name) lines.push(`*Requested by:* ${esc(pr.requester.name)}`)
   if (pr.project?.name) lines.push(`*Project:* ${esc(pr.project.name)}`)
   if (pr.requires_check) lines.push(`⚠️ Requires a check \\(over 30,000 ETB\\)`)
+  if (reply) {
+    lines.push(``)
+    if (reply.question) lines.push(`*Question:* ${esc(reply.question)}`)
+    lines.push(`*Answer:* ${esc(reply.answer)}`)
+  }
   return lines.join('\n')
+}
+
+/**
+ * Tell the requester what the approver needs, with a Reply button. The bot
+ * then takes their next message (and any photo/file) as the answer.
+ */
+export async function sendClarificationTelegram(
+  chatId: number,
+  pr: PaymentRequest,
+  question: string | null
+): Promise<void> {
+  const text = [
+    `❓ Clarification requested`,
+    ``,
+    `${pr.reference ?? ''} — ${money(pr.amount, pr.currency)}`,
+    pr.purpose,
+    ``,
+    `Question: ${question ?? 'More information is needed.'}`,
+    ``,
+    `Tap Reply to answer. You can also send a photo or file with your answer.`,
+  ].join('\n')
+  await call('sendMessage', {
+    chat_id: chatId,
+    text,
+    disable_web_page_preview: true,
+    reply_markup: { inline_keyboard: [[{ text: '💬 Reply', callback_data: `fin:reply:${pr.id}` }]] },
+  })
 }
 
 function approvalKeyboard(prId: string) {
@@ -97,9 +134,10 @@ export async function notifyFinanceOfNewTelegram(
 /** Send an approval message with inline buttons to each linked approver. */
 export async function notifyApproversTelegram(
   pr: PaymentRequest,
-  chatIds: number[]
+  chatIds: number[],
+  reply?: ClarificationReply
 ): Promise<void> {
-  const text = approvalText(pr)
+  const text = approvalText(pr, reply)
   const reply_markup = approvalKeyboard(pr.id)
   await Promise.all(
     chatIds.map((chatId) =>

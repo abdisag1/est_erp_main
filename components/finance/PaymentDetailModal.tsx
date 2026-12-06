@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import {
   CheckCircle2, XCircle, HelpCircle, Banknote, BookCheck, Ban,
   Upload, FileText, ExternalLink, Clock, AlertTriangle, HardDrive, Receipt, FilePen, Pencil, Trash2,
+  MessageSquareReply,
 } from 'lucide-react'
 import { Modal } from '@/components/ui/modal'
 import { Button } from '@/components/ui/button'
@@ -30,7 +31,7 @@ interface Props {
   onUpdated: (pr: PaymentRequest) => void
 }
 
-type Mode = null | 'reject' | 'clarify' | 'pay'
+type Mode = null | 'reject' | 'clarify' | 'pay' | 'reply'
 
 export function PaymentDetailModal({ requestId, currentUser, projects, onClose, onUpdated }: Props) {
   const [detail, setDetail] = useState<PaymentRequest | null>(null)
@@ -99,6 +100,9 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
     && (detail.status !== 'posted' || ['finance_manager', 'admin'].includes(currentUser.role))
   const wht = Number(detail?.wht_amount ?? 0)
   const showCancel = detail && ['draft', 'submitted', 'clarification'].includes(detail.status) && (isRequester || currentUser.role === 'admin')
+  const showReply = detail?.status === 'clarification' && isRequester
+  // The question being answered: the latest clarify event.
+  const clarifyEvent = [...events].reverse().find((e) => e.action === 'clarify')
 
   async function runAction(action: string, extra: Record<string, unknown> = {}) {
     if (!detail) return
@@ -129,6 +133,10 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
   function confirmClarify() {
     if (!reason.trim()) { toast.error('Please say what is needed'); return }
     runAction('clarify', { reason })
+  }
+  function confirmReply() {
+    if (!reason.trim()) { toast.error('Write your answer'); return }
+    runAction('reply', { reason })
   }
   function confirmPay() {
     if (detail?.requires_check && !bpv.trim()) { toast.error('A BPV / check number is required'); return }
@@ -224,6 +232,18 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
             </div>
           )}
 
+          {detail.status === 'clarification' && (
+            <div className="text-xs bg-orange-50 text-orange-800 rounded-lg px-3 py-2 space-y-1">
+              <p>
+                <strong>Clarification requested{clarifyEvent?.actor?.name ? ` by ${clarifyEvent.actor.name}` : ''}:</strong>{' '}
+                {clarifyEvent?.note ?? 'More information is needed.'}
+              </p>
+              {showReply && (
+                <p className="text-orange-700">Attach any supporting document below, then press <strong>Reply</strong> to send your answer.</p>
+              )}
+            </div>
+          )}
+
           {/* Documents */}
           <section>
             <h3 className="text-sm font-semibold text-slate-900 mb-2">Documents</h3>
@@ -297,6 +317,9 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
           {mode === 'clarify' && (
             <ReasonBox label="What clarification is needed?" value={reason} onChange={setReason} onCancel={() => setMode(null)} onConfirm={confirmClarify} busy={busy} confirmLabel="Request clarification" />
           )}
+          {mode === 'reply' && (
+            <ReasonBox label="Your answer" value={reason} onChange={setReason} onCancel={() => setMode(null)} onConfirm={confirmReply} busy={busy} confirmLabel="Send answer" />
+          )}
           {mode === 'pay' && (
             <div className="space-y-3 bg-slate-50 rounded-lg p-4">
               {!hasSettlementDoc && (
@@ -332,6 +355,11 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
           {/* Action buttons */}
           {!mode && (
             <div className="flex flex-wrap gap-2">
+              {showReply && (
+                <Button size="sm" onClick={() => setMode('reply')} disabled={busy}>
+                  <MessageSquareReply className="w-4 h-4" /> Reply
+                </Button>
+              )}
               {showApprove && (
                 <Button size="sm" onClick={() => runAction('approve')} disabled={busy}>
                   <CheckCircle2 className="w-4 h-4" /> Approve
