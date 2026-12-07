@@ -8,7 +8,7 @@ import { createClient } from '@/lib/supabase/client'
 import {
   LayoutDashboard, Users, CheckSquare, BarChart2,
   Share2, MessageSquare, Calendar, LogOut, Settings,
-  Menu, X, Umbrella, Wallet,
+  Menu, X, Umbrella, Wallet, Receipt,
 } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 // NotificationBell reads from NotificationProvider context — no userId prop needed
@@ -22,6 +22,7 @@ const navItems = [
   { href: '/dashboard/sms',      label: 'Communication', icon: MessageSquare,    roles: ['admin', 'sales_marketing'] },
   { href: '/dashboard/calendar', label: 'Calendar',      icon: Calendar,         roles: null },
   { href: '/dashboard/finance',  label: 'Finance',       icon: Wallet,           roles: ['admin', 'finance_manager', 'finance', 'operations'] },
+  { href: '/dashboard/sales',    label: 'Sales & AR',    icon: Receipt,          roles: ['admin', 'finance_manager', 'finance'] },
   { href: '/dashboard/leave',    label: 'Leave',         icon: Umbrella,         roles: null },
   { href: '/dashboard/settings', label: 'Settings',      icon: Settings,         roles: null },
 ]

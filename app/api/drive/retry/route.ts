@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { financeAdminClient } from '@/lib/finance-actions'
 import { processPendingDriveFiles } from '@/lib/finance-drive'
+import { processPendingSalesDriveFiles } from '@/lib/finance-sales'
 import { addisYearMonth, syncExpenseRegister, type YearMonth } from '@/lib/finance-sheets'
 
 // GET — Vercel Cron (daily): file any documents still waiting for Google Drive,
@@ -13,7 +14,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const admin = financeAdminClient()
-  const tried = await processPendingDriveFiles(admin, 50)
+  const tried = await processPendingDriveFiles(admin, 50) + await processPendingSalesDriveFiles(admin, 50)
 
   const now = addisYearMonth()
   const months: YearMonth[] = [now]
