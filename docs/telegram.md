@@ -16,6 +16,7 @@ trail are identical regardless of channel.
    start - How to link your account
    link - Link your ERP account: /link <code>
    pay - Raise a new payment request
+   declare - Declare a payment made without a receipt
    status - Show your open requests
    cancel - Cancel the current step
    linkgroup - (in the company group) Link this group to the ERP
@@ -135,6 +136,30 @@ same receipt can't be claimed twice, and a difference of more than 1 ETB from
 the request amount is flagged. For purchases the receipt is shared in the
 group: the photo with supplier, number and total, or — when it was posted in
 the group — a "🧾 Recorded" reply under it. The requester or finance can do this.
+
+## Declaring a payment without a receipt (`/declare`)
+
+For small payments with no receipt (casual labour, local transport, site
+fees, loading), up to the declaration limit (ETB 3,000 in Settings → tax).
+Private chat only. Start with `/declare`, or **📝 No receipt** on the "Paid"
+message (then it is linked to that request and its project). The bot asks for
+the amount, who was paid (name, phone — `/skip`), the kind of payment
+(buttons), what it was for, where (`/skip`), the date (`/skip` = today), the
+project (buttons; skipped when linked), and an optional evidence photo, then
+shows a summary to **✅ Submit** or **✖ Cancel**.
+
+Approval, same rules as the web app:
+
+1. the **project lead**, else the declarer's **line manager** (the GM stands in
+   when there is neither) gets **✅ Approve / ❌ Reject**;
+2. then **finance** and the GM — never the declarer or the person who approved —
+   get **✅ Accept / ❌ Reject**;
+3. the declarer is told on Telegram when it is accepted or rejected (with the
+   reason).
+
+Nobody approves their own declaration; a second declaration to the same payee
+on the same day is flagged as a possible split. Declarations are not posted to
+the group (they name individuals and their phone numbers).
 
 ## 6. Group mode (the company group)
 

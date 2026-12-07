@@ -17,6 +17,7 @@ import { financeAdminClient, notifyInApp, formatETB } from '@/lib/finance-action
 import { PAYMENT_BUCKET } from '@/lib/finance-storage'
 import { scheduleRegisterSync, scheduleRegisterSyncForRequest } from '@/lib/finance-sheets'
 import type { DeclarationReason, PaymentDeclaration } from '@/types/finance'
+import { sendDeclarationForActionTelegram, sendStatusUpdateTelegram } from '@/lib/telegram/notify'
 
 export const DECLARATION_REASONS: DeclarationReason[] = [
   'casual_labour', 'local_transport', 'site_fee', 'loading', 'other',
@@ -210,12 +211,47 @@ export async function createDeclaration(input: CreateDeclarationInput): Promise<
   if (approver && approver !== input.declaredBy) {
     await notifyInApp(admin, [approver], 'Payment declaration to approve',
       `${dc.declarer?.name ?? 'A staff member'} declared ${formatETB(dc.amount)} paid to ${dc.payee_name} without a receipt (${dc.reference})`)
+    await telegramDeclaration(admin, [approver], dc, 'lead')
   } else {
     await notifyFinance(admin, dc, 'Payment declaration needs an approver',
       `${dc.reference} has no project lead or line manager to approve it`)
+    // The GM may stand in for the lead.
+    const { data: admins } = await admin.from('profiles').select('id').eq('role', 'admin').eq('status', 'active')
+    await telegramDeclaration(admin, (admins ?? []).map((a) => a.id).filter((id) => id !== input.declaredBy), dc, 'lead')
   }
   scheduleRegisterSync(admin) // Projects tab: declared, awaiting approval
   return { ok: true, data: dc }
+}
+
+/** Telegram ids of active, linked users among `userIds`. */
+async function telegramIdsOf(admin: SupabaseClient, userIds: string[]): Promise<number[]> {
+  if (!userIds.length) return []
+  try {
+    const { data } = await admin.from('profiles').select('telegram_user_id')
+      .in('id', userIds).eq('status', 'active')
+    return (data ?? []).map((r) => r.telegram_user_id as number | null).filter((v): v is number => v != null)
+  } catch {
+    return []
+  }
+}
+
+/** Best effort: the declaration with Approve/Accept + Reject buttons. */
+async function telegramDeclaration(admin: SupabaseClient, userIds: string[], dc: PaymentDeclaration, stage: 'lead' | 'finance') {
+  try {
+    const chats = await telegramIdsOf(admin, userIds)
+    if (chats.length) await sendDeclarationForActionTelegram(chats, dc, stage)
+  } catch {
+    /* Telegram never blocks a declaration */
+  }
+}
+
+async function telegramText(admin: SupabaseClient, userIds: string[], text: string) {
+  try {
+    const chats = await telegramIdsOf(admin, userIds)
+    await Promise.all(chats.map((c) => sendStatusUpdateTelegram(c, text)))
+  } catch {
+    /* best effort */
+  }
 }
 
 async function notifyFinance(admin: SupabaseClient, dc: PaymentDeclaration, title: string, message: string) {
@@ -285,8 +321,16 @@ export async function actOnDeclaration(input: {
   if (input.action === 'lead_approve') {
     await notifyFinance(admin, dc, 'Payment declaration to accept',
       `${dc.reference}: ${formatETB(dc.amount)} to ${dc.payee_name} — approved by the project lead`)
+    // Finance (and the GM) accept; never the declarer or the person who just approved.
+    const { data: fin } = await admin.from('profiles').select('id')
+      .in('role', FINANCE_ROLES).eq('status', 'active')
+    const acceptors = (fin ?? []).map((r) => r.id).filter((id) => id !== dc.declared_by && id !== input.actorId)
+    await telegramDeclaration(admin, acceptors, updated as unknown as PaymentDeclaration, 'finance')
   }
-  if (notice) await notifyInApp(admin, notice.to, notice.title, notice.message)
+  if (notice) {
+    await notifyInApp(admin, notice.to, notice.title, notice.message)
+    await telegramText(admin, notice.to, `${input.action === 'accept' ? '✅' : '❌'} ${notice.title}\n${notice.message}`)
+  }
 
   if (dc.payment_request_id) {
     await admin.from('payment_events').insert({

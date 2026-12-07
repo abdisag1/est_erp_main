@@ -18,13 +18,14 @@ import {
 } from 'grammy'
 import { createClient as createAdmin, type SupabaseClient } from '@supabase/supabase-js'
 import { createPaymentRequest, performAction, attachDocument, formatETB } from '@/lib/finance-actions'
-import { addSupplierReceipt } from '@/lib/finance-declarations'
+import { addSupplierReceipt, createDeclaration, actOnDeclaration, type DeclarationAction } from '@/lib/finance-declarations'
 import { parseAmount, parseReceiptDate, parseTin, standardVat, addisToday, receiptLine, amountMismatch } from '@/lib/telegram/receipt'
 import { PAYMENT_BUCKET, ensurePaymentBucket } from '@/lib/finance-storage'
 import {
   isGroupChat, ownCommand, findReferences, guessDocKind, canAttachTo,
   FINANCE_ROLES, GROUP_ADMIN_ROLES,
 } from '@/lib/telegram/group'
+import type { DeclarationReason as DeclarationReasonType } from '@/types/finance'
 import {
   DOCUMENT_KIND_LABELS,
   PAYMENT_STATUS_LABELS,
@@ -85,7 +86,33 @@ interface ReceiptFlow {
   date?: string
   base?: number
 }
+/** /declare: a payment made without a receipt (up to the declaration limit). */
+interface DeclareFlow {
+  step: 'amount' | 'payee' | 'phone' | 'category' | 'reason' | 'place' | 'date' | 'project' | 'evidence' | 'confirm'
+  limit: number
+  paymentRequestId?: string | null
+  reference?: string | null
+  projectId?: string | null
+  projectName?: string | null
+  amount?: number
+  payee?: string
+  phone?: string | null
+  category?: string
+  reason?: string
+  place?: string | null
+  date?: string
+  evidencePath?: string | null
+  evidenceName?: string | null
+}
+/** Rejecting a declaration: the next text is the reason. */
+interface AwaitingDcReason {
+  id: string
+  chatId: number
+  messageId: number
+}
 interface SessionData {
+  declare?: DeclareFlow
+  awaitingDcReason?: AwaitingDcReason
   receipt?: ReceiptFlow
   pay?: PayFlow
   awaitingReason?: AwaitingReason
@@ -316,7 +343,7 @@ async function buildBot(): Promise<Bot<BotContext>> {
   })
 
   // ── In groups, personal commands move to the private chat ─────────────────
-  bot.command(['pay', 'status', 'cancel', 'skip'], async (ctx, next) => {
+  bot.command(['pay', 'declare', 'status', 'cancel', 'skip'], async (ctx, next) => {
     if (!isGroupChat(ctx.chat.type)) return next()
     await ctx.reply('Use that in a private chat with me, so your requests stay private.',
       { reply_markup: privateChatButton(ctx), reply_parameters: { message_id: ctx.msgId! } })
@@ -327,18 +354,21 @@ async function buildBot(): Promise<Bot<BotContext>> {
     ctx.session.pay = undefined
     ctx.session.awaitingReason = undefined
     ctx.session.awaitingReply = undefined
-    ctx.session.settle = undefined
-    ctx.session.receipt = undefined
+    clearFlows(ctx)
     await ctx.reply('Cancelled.')
   })
 
   // ── /pay — start the request flow ─────────────────────────────────────────
   bot.command('pay', async (ctx) => {
     ctx.session.awaitingReply = undefined
-    ctx.session.settle = undefined
-    ctx.session.receipt = undefined
+    clearFlows(ctx)
     ctx.session.pay = { step: 'amount' }
     await ctx.reply('How much is the payment, in ETB? (e.g. 12500)')
+  })
+
+  // ── /declare — a payment made without a receipt ───────────────────────────
+  bot.command('declare', async (ctx) => {
+    await startDeclare(ctx)
   })
 
   // ── /status — list the requester's open requests ──────────────────────────
@@ -365,6 +395,7 @@ async function buildBot(): Promise<Bot<BotContext>> {
   // ── /skip — skip the project step or the document step ────────────────────
   bot.command('skip', async (ctx) => {
     if (ctx.session.receipt) { await receiptSkip(ctx); return }
+    if (ctx.session.declare) { await declareSkip(ctx); return }
     const st = ctx.session.settle
     if (st) {
       if (st.step === 'proof' && st.hasProof) { await settleNext(ctx); return }
@@ -394,6 +425,20 @@ async function buildBot(): Promise<Bot<BotContext>> {
   // ── Inline button callbacks ───────────────────────────────────────────────
   bot.on('callback_query:data', async (ctx) => {
     const data = ctx.callbackQuery.data
+
+    // Declaration: category, project, confirm
+    if (data.startsWith('dcr:') || data.startsWith('dcproj:') || data.startsWith('dcok:')) {
+      await ctx.answerCallbackQuery()
+      await declareButton(ctx, data)
+      return
+    }
+
+    // Declaration approvals: dc:<action>:<id>
+    if (data.startsWith('dc:')) {
+      const [, action, id] = data.split(':')
+      await handleDeclarationCallback(ctx, action as DeclarationAction, id)
+      return
+    }
 
     // VAT choice while recording a receipt
     if (data.startsWith('rcptvat:')) {
@@ -432,6 +477,11 @@ async function buildBot(): Promise<Bot<BotContext>> {
         await startReceipt(ctx, requestId)
         return
       }
+      if (action === 'decl') {
+        await ctx.answerCallbackQuery()
+        await startDeclare(ctx, requestId)
+        return
+      }
       await handleApprovalCallback(ctx, action as PaymentAction, requestId)
       return
     }
@@ -448,6 +498,20 @@ async function buildBot(): Promise<Bot<BotContext>> {
     if (ar) {
       ctx.session.awaitingReason = undefined
       await runApproverAction(ctx, ar.action, ar.requestId, ctx.message.text, ar)
+      return
+    }
+
+    // A declaration rejection reason.
+    const adr = ctx.session.awaitingDcReason
+    if (adr) {
+      ctx.session.awaitingDcReason = undefined
+      await runDeclarationAction(ctx, 'reject', adr.id, ctx.message.text.trim(), adr)
+      return
+    }
+
+    // /declare steps.
+    if (ctx.session.declare) {
+      await declareText(ctx, ctx.message.text.trim())
       return
     }
 
@@ -503,6 +567,27 @@ async function buildBot(): Promise<Bot<BotContext>> {
   bot.on(['message:photo', 'message:document'], async (ctx) => {
     if (isGroupChat(ctx.chat.type)) {
       await attachByReference(bot, ctx)
+      return
+    }
+
+    // /declare evidence photo.
+    const df = ctx.session.declare
+    if (df) {
+      if (df.step !== 'evidence') {
+        await ctx.reply('Answer the current question first (or /cancel).')
+        return
+      }
+      const fileId = ctx.message.photo?.at(-1)?.file_id ?? ctx.message.document?.file_id
+      const fileName = ctx.message.document?.file_name ?? `declaration-${Date.now()}.jpg`
+      try {
+        df.evidencePath = await uploadTelegramFile(bot, fileId!, fileName, df.paymentRequestId ?? 'unassigned', ctx.profile!.id)
+        df.evidenceName = fileName
+      } catch {
+        await ctx.reply('I could not save that photo. Send it again, or /skip.')
+        return
+      }
+      df.step = 'confirm'
+      await declareAsk(ctx)
       return
     }
 
@@ -688,6 +773,270 @@ async function attachByReference(bot: Bot<BotContext>, ctx: BotContext) {
     (kind === 'receipt' ? ' Finance will record the receipt number.' : ''),
     replyTo
   )
+}
+
+/** Abandon any half-finished conversation. */
+function clearFlows(ctx: BotContext) {
+  const s = ctx.session
+  s.pay = undefined
+  s.awaitingReason = undefined
+  s.awaitingReply = undefined
+  s.settle = undefined
+  s.receipt = undefined
+  s.declare = undefined
+  s.awaitingDcReason = undefined
+}
+
+// ── /declare: payment without a receipt ─────────────────────────────────────
+const DECLARE_REASONS: [string, string][] = [
+  ['casual_labour', 'Casual labour'],
+  ['local_transport', 'Local transport'],
+  ['site_fee', 'Site / community fee'],
+  ['loading', 'Loading / unloading'],
+  ['other', 'Other'],
+]
+
+async function startDeclare(ctx: BotContext, paymentRequestId?: string) {
+  const profile = ctx.profile!
+  const db = admin()
+  const { data: tax } = await db.from('tax_settings').select('declaration_limit').maybeSingle()
+  const limit = Number(tax?.declaration_limit ?? 3000)
+
+  let linked: { id: string; reference: string; project_id: string | null; projectName: string | null } | null = null
+  if (paymentRequestId) {
+    const { data: pr } = await db.from('payment_requests')
+      .select('id, reference, status, requester_id, project_id, project:projects(name)')
+      .eq('id', paymentRequestId).maybeSingle()
+    if (!pr) { await dm(ctx, 'Request not found.'); return }
+    if (profile.id !== pr.requester_id && !FINANCE_ROLES.includes(profile.role)) {
+      await dm(ctx, `Only the requester or finance can declare for ${pr.reference}.`)
+      return
+    }
+    const project = (Array.isArray(pr.project) ? pr.project[0] : pr.project) as { name: string } | null
+    linked = { id: pr.id, reference: pr.reference, project_id: pr.project_id, projectName: project?.name ?? null }
+  }
+
+  clearFlows(ctx)
+  ctx.session.declare = {
+    step: 'amount',
+    limit,
+    paymentRequestId: linked?.id ?? null,
+    reference: linked?.reference ?? null,
+    projectId: linked?.project_id ?? null,
+    projectName: linked?.projectName ?? null,
+  }
+  await dm(ctx,
+    `📝 Declare a payment made without a receipt${linked ? ` (for ${linked.reference})` : ''}.\n` +
+    `Up to ${formatETB(limit)}. Larger payments need a GM-approved memo on the web app.\n` +
+    `/cancel at any time.`)
+  await declareAsk(ctx)
+}
+
+async function declareAsk(ctx: BotContext) {
+  const df = ctx.session.declare!
+  switch (df.step) {
+    case 'amount': await dm(ctx, 'How much did you pay (ETB)?'); return
+    case 'payee': await dm(ctx, 'Who did you pay? Their full name.'); return
+    case 'phone': await dm(ctx, 'Their phone number? /skip if you do not have it.'); return
+    case 'category': {
+      const kb = new InlineKeyboard()
+      DECLARE_REASONS.forEach(([v, l], i) => { kb.text(l, `dcr:${v}`); if (i % 2 === 1) kb.row() })
+      await dm(ctx, 'What kind of payment was it?', { reply_markup: kb })
+      return
+    }
+    case 'reason': await dm(ctx, 'What exactly was it for? e.g. "Unloading 40 bags of cement at Bole site".'); return
+    case 'place': await dm(ctx, 'Where was it paid? /skip to leave blank.'); return
+    case 'date': await dm(ctx, 'Date paid, Gregorian (DD/MM/YYYY)? /skip for today.'); return
+    case 'project':
+      await dm(ctx, 'Which project is it for?', { reply_markup: await projectKeyboard('dcproj') })
+      return
+    case 'evidence':
+      await dm(ctx, 'Send a photo as evidence (e.g. the payee signing a note, or the work done), or /skip.')
+      return
+    case 'confirm': {
+      const label = DECLARE_REASONS.find(([v]) => v === df.category)?.[1] ?? df.category
+      const summary = [
+        `Please check:`,
+        ``,
+        `${formatETB(df.amount!)} paid to ${df.payee}${df.phone ? ` (${df.phone})` : ''}`,
+        `For: ${label} — ${df.reason}`,
+        `Date: ${df.date}${df.place ? ` · ${df.place}` : ''}`,
+        `Project: ${df.projectName ?? 'not project related'}`,
+        df.reference ? `Payment request: ${df.reference}` : '',
+        `Evidence photo: ${df.evidencePath ? 'yes' : 'none'}`,
+      ].filter(Boolean).join('\n')
+      await dm(ctx, summary, {
+        reply_markup: new InlineKeyboard().text('✅ Submit', 'dcok:yes').text('✖ Cancel', 'dcok:no'),
+      })
+      return
+    }
+  }
+}
+
+/** After the project question (or when it is already known), ask for evidence. */
+function afterDate(df: DeclareFlow) {
+  df.step = df.paymentRequestId || df.projectId ? 'evidence' : 'project'
+}
+
+async function declareText(ctx: BotContext, text: string) {
+  const df = ctx.session.declare!
+  switch (df.step) {
+    case 'amount': {
+      const amount = parseAmount(text)
+      if (amount == null || amount <= 0) { await dm(ctx, 'Type the amount as a number, e.g. 1500.'); return }
+      if (amount > df.limit) {
+        await dm(ctx, `That is over the ${formatETB(df.limit)} limit for payments without a receipt. Get a receipt, or ask the GM for a memo on the web app. Type a smaller amount or /cancel.`)
+        return
+      }
+      df.amount = amount
+      df.step = 'payee'
+      break
+    }
+    case 'payee':
+      if (text.length < 3) { await dm(ctx, 'Type the full name of the person you paid.'); return }
+      df.payee = text
+      df.step = 'phone'
+      break
+    case 'phone': {
+      const phone = text.replace(/[\s-]/g, '')
+      if (!/^\+?\d{9,13}$/.test(phone)) { await dm(ctx, 'Type a phone number like 0911234567, or /skip.'); return }
+      df.phone = phone
+      df.step = 'category'
+      break
+    }
+    case 'category':
+      await dm(ctx, 'Tap one of the buttons above.')
+      return
+    case 'reason':
+      if (text.length < 5) { await dm(ctx, 'Say a little more about what it was for.'); return }
+      df.reason = text
+      df.step = 'place'
+      break
+    case 'place':
+      df.place = text
+      df.step = 'date'
+      break
+    case 'date': {
+      const date = parseReceiptDate(text, addisToday())
+      if (!date) { await dm(ctx, 'Type the date as DD/MM/YYYY (Gregorian), or /skip for today.'); return }
+      df.date = date
+      afterDate(df)
+      break
+    }
+    case 'project':
+    case 'confirm':
+      await dm(ctx, 'Tap one of the buttons above.')
+      return
+    case 'evidence':
+      await dm(ctx, 'Send a photo, or /skip.')
+      return
+  }
+  await declareAsk(ctx)
+}
+
+async function declareSkip(ctx: BotContext) {
+  const df = ctx.session.declare!
+  if (df.step === 'phone') { df.phone = null; df.step = 'category' }
+  else if (df.step === 'place') { df.place = null; df.step = 'date' }
+  else if (df.step === 'date') { df.date = addisToday(); afterDate(df) }
+  else if (df.step === 'evidence') { df.step = 'confirm' }
+  else { await dm(ctx, 'This one is needed. Answer it, or /cancel.'); return }
+  await declareAsk(ctx)
+}
+
+async function declareButton(ctx: BotContext, data: string) {
+  const df = ctx.session.declare
+  if (!df) return
+  if (data.startsWith('dcr:') && df.step === 'category') {
+    df.category = data.slice(4)
+    df.step = 'reason'
+  } else if (data.startsWith('dcproj:') && df.step === 'project') {
+    const id = data.slice(7)
+    if (id === 'skip') { df.projectId = null; df.projectName = null }
+    else {
+      const { data: p } = await admin().from('projects').select('id, name').eq('id', id).maybeSingle()
+      df.projectId = p?.id ?? null
+      df.projectName = p?.name ?? null
+    }
+    df.step = 'evidence'
+  } else if (data === 'dcok:no' && df.step === 'confirm') {
+    ctx.session.declare = undefined
+    await dm(ctx, 'Cancelled. Nothing was submitted.')
+    return
+  } else if (data === 'dcok:yes' && df.step === 'confirm') {
+    await submitDeclaration(ctx)
+    return
+  } else {
+    return // stale button
+  }
+  await declareAsk(ctx)
+}
+
+async function submitDeclaration(ctx: BotContext) {
+  const df = ctx.session.declare!
+  ctx.session.declare = undefined
+  const result = await createDeclaration({
+    declaredBy: ctx.profile!.id,
+    paymentRequestId: df.paymentRequestId ?? null,
+    projectId: df.projectId ?? null,
+    paymentDate: df.date ?? addisToday(),
+    amount: df.amount!,
+    payeeName: df.payee!,
+    payeePhone: df.phone ?? null,
+    place: df.place ?? null,
+    reasonCategory: df.category as DeclarationReasonType,
+    reason: df.reason!,
+    evidencePath: df.evidencePath ?? null,
+    evidenceName: df.evidenceName ?? null,
+  })
+  if (!result.ok) {
+    await dm(ctx, `Not submitted: ${result.error}\nStart again with /declare.`)
+    return
+  }
+  const dc = result.data
+  await dm(ctx,
+    `📝 ${dc.reference} submitted: ${formatETB(dc.amount)} to ${dc.payee_name}.\n` +
+    `It goes to the project lead (or your line manager) to approve, then finance to accept.` +
+    (dc.possible_split ? `\n⚠️ You already declared a payment to the same person today; it is flagged as a possible split.` : ''))
+}
+
+/** Lead / finance tapped a button on a declaration. */
+async function handleDeclarationCallback(ctx: BotContext, action: DeclarationAction, id: string) {
+  if (action === 'reject') {
+    clearFlows(ctx)
+    ctx.session.awaitingDcReason = {
+      id,
+      chatId: ctx.chat?.id ?? 0,
+      messageId: ctx.callbackQuery?.message?.message_id ?? 0,
+    }
+    await ctx.answerCallbackQuery()
+    await ctx.reply('Send a short reason for rejecting this declaration.')
+    return
+  }
+  await runDeclarationAction(ctx, action, id)
+}
+
+async function runDeclarationAction(ctx: BotContext, action: DeclarationAction, id: string, reason?: string, origin?: AwaitingDcReason) {
+  const profile = ctx.profile!
+  const result = await actOnDeclaration({ id, actorId: profile.id, actorRole: profile.role, action, reason: reason ?? null })
+  if (!result.ok) {
+    if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: result.error.slice(0, 190), show_alert: true })
+    else await ctx.reply(result.error)
+    return
+  }
+  const dc = result.data
+  const verb = action === 'lead_approve' ? `✅ Approved by ${profile.name}`
+    : action === 'accept' ? `✅ Accepted by ${profile.name}`
+    : `❌ Rejected by ${profile.name}${reason ? ` — ${reason}` : ''}`
+  const text = `${dc.reference} — ${formatETB(dc.amount)} to ${dc.payee_name}\n\n${verb}`
+  try {
+    if (ctx.callbackQuery?.message) await ctx.editMessageText(text)
+    else if (origin?.chatId && origin.messageId) await ctx.api.editMessageText(origin.chatId, origin.messageId, text)
+  } catch {
+    /* too old to edit */
+  }
+  if (ctx.callbackQuery) await ctx.answerCallbackQuery('Done')
+  else await ctx.reply(text)
 }
 
 // ── Supplier receipt flow ───────────────────────────────────────────────────
@@ -883,7 +1232,7 @@ async function finishReceipt(ctx: BotContext, vat: number) {
     /* sharing is best effort */
   }
 }
-async function projectKeyboard(): Promise<InlineKeyboard> {
+async function projectKeyboard(prefix = 'payproj'): Promise<InlineKeyboard> {
   const { data } = await admin()
     .from('projects')
     .select('id, name')
@@ -891,8 +1240,8 @@ async function projectKeyboard(): Promise<InlineKeyboard> {
     .order('name')
     .limit(20)
   const kb = new InlineKeyboard()
-  for (const p of data ?? []) kb.text(p.name.slice(0, 40), `payproj:${p.id}`).row()
-  kb.text('⏭ Skip (not project related)', 'payproj:skip')
+  for (const p of data ?? []) kb.text(p.name.slice(0, 40), `${prefix}:${p.id}`).row()
+  kb.text('⏭ Skip (not project related)', `${prefix}:skip`)
   return kb
 }
 

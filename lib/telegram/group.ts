@@ -22,7 +22,7 @@ export function findReferences(text: string | undefined | null): string[] {
 }
 
 /** Commands this bot answers. Others (e.g. meant for another bot) are ignored in groups. */
-export const BOT_COMMANDS = ['start', 'link', 'pay', 'status', 'cancel', 'skip', 'linkgroup', 'unlinkgroup']
+export const BOT_COMMANDS = ['start', 'link', 'pay', 'declare', 'status', 'cancel', 'skip', 'linkgroup', 'unlinkgroup']
 
 /**
  * The command a message is for this bot, e.g. "/pay" or "/pay@EverSparkERPBot"

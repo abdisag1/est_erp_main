@@ -7,7 +7,7 @@
  * best-effort: if the bot token is missing or Telegram errors, it resolves
  * quietly so finance flows are never blocked.
  */
-import type { PaymentRequest } from '@/types/finance'
+import type { PaymentRequest, PaymentDeclaration } from '@/types/finance'
 
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN
 
@@ -93,9 +93,61 @@ export async function sendStatusUpdateTelegram(chatId: number, text: string, rep
   await call('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true, ...(replyMarkup ? { reply_markup: replyMarkup } : {}) })
 }
 
-/** Button under the "Paid" message: record the supplier receipt. */
+/** Buttons under the "Paid" message: record the supplier receipt, or declare there is none. */
 export function sendReceiptButton(prId: string) {
-  return { inline_keyboard: [[{ text: '🧾 Send receipt', callback_data: `fin:rcpt:${prId}` }]] }
+  return {
+    inline_keyboard: [[
+      { text: '🧾 Send receipt', callback_data: `fin:rcpt:${prId}` },
+      { text: '📝 No receipt', callback_data: `fin:decl:${prId}` },
+    ]],
+  }
+}
+
+const REASON_LABELS: Record<string, string> = {
+  casual_labour: 'Casual labour',
+  local_transport: 'Local transport',
+  site_fee: 'Site or community fee',
+  loading: 'Loading / unloading',
+  other: 'Other',
+}
+
+/** Plain-text summary of a declaration (payment made without a receipt). */
+export function declarationText(dc: PaymentDeclaration, heading: string): string {
+  const lines = [
+    heading,
+    ``,
+    `${dc.reference ?? ''} — ${money(dc.amount)}`,
+    `Paid to: ${dc.payee_name}${dc.payee_phone ? ` (${dc.payee_phone})` : ''}`,
+    `For: ${REASON_LABELS[dc.reason_category] ?? dc.reason_category} — ${dc.reason}`,
+    `Date: ${dc.payment_date}${dc.place ? ` · ${dc.place}` : ''}`,
+  ]
+  if (dc.project?.name) lines.push(`Project: ${dc.project.name}`)
+  if (dc.declarer?.name) lines.push(`Declared by: ${dc.declarer.name}`)
+  lines.push(`Evidence photo: ${dc.evidence_path ? 'yes (in the ERP)' : 'none'}`)
+  if (dc.possible_split) lines.push(`⚠️ Same person, payee and day as another declaration — possible split.`)
+  return lines.join('\n')
+}
+
+/**
+ * Ask someone to act on a declaration: the project lead / line manager
+ * (Approve) or finance (Accept), with Reject.
+ */
+export async function sendDeclarationForActionTelegram(
+  chatIds: number[],
+  dc: PaymentDeclaration,
+  stage: 'lead' | 'finance'
+): Promise<void> {
+  const text = declarationText(dc, stage === 'lead' ? '📝 Declaration to approve (no receipt)' : '📝 Declaration to accept (approved by the lead)')
+  const reply_markup = {
+    inline_keyboard: [[
+      stage === 'lead'
+        ? { text: '✅ Approve', callback_data: `dc:lead_approve:${dc.id}` }
+        : { text: '✅ Accept', callback_data: `dc:accept:${dc.id}` },
+      { text: '❌ Reject', callback_data: `dc:reject:${dc.id}` },
+    ]],
+  }
+  await Promise.all(chatIds.map((chat_id) =>
+    call('sendMessage', { chat_id, text, reply_markup, disable_web_page_preview: true })))
 }
 
 export interface ClarificationReply {
