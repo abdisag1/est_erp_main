@@ -116,6 +116,26 @@ When a purchase is approved, finance and the GM (except the approver) get
 
 Paying on the web app shares the screenshot the same way.
 
+## Supplier receipt
+
+The requester's "Paid" message has a **🧾 Send receipt** button (or they post
+the receipt photo with the reference in the caption, privately or in the
+group). The bot then asks, in the private chat, for what is printed on it —
+nobody and nothing reads the photo automatically:
+
+1. receipt number;
+2. supplier name (`/skip` uses the vendor on the request);
+3. supplier TIN (`/skip` uses the vendor's, or none);
+4. receipt date, **Gregorian**, DD/MM/YYYY (`/skip` = today);
+5. amount before VAT;
+6. VAT — buttons for 15% or none, or type the amount.
+
+The receipt is saved (feeding the VAT report and the expense register), the
+same receipt can't be claimed twice, and a difference of more than 1 ETB from
+the request amount is flagged. For purchases the receipt is shared in the
+group: the photo with supplier, number and total, or — when it was posted in
+the group — a "🧾 Recorded" reply under it. The requester or finance can do this.
+
 ## 6. Group mode (the company group)
 
 Approvals, amounts and `/pay` stay in private chats. In the company group the

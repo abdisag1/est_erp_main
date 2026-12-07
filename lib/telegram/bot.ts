@@ -18,6 +18,8 @@ import {
 } from 'grammy'
 import { createClient as createAdmin, type SupabaseClient } from '@supabase/supabase-js'
 import { createPaymentRequest, performAction, attachDocument, formatETB } from '@/lib/finance-actions'
+import { addSupplierReceipt } from '@/lib/finance-declarations'
+import { parseAmount, parseReceiptDate, parseTin, standardVat, addisToday, receiptLine, amountMismatch } from '@/lib/telegram/receipt'
 import { PAYMENT_BUCKET, ensurePaymentBucket } from '@/lib/finance-storage'
 import {
   isGroupChat, ownCommand, findReferences, guessDocKind, canAttachTo,
@@ -64,7 +66,27 @@ interface SettleFlow {
   chatId: number
   messageId: number
 }
+/** Recording a supplier receipt: photo, then the numbers typed from it. */
+interface ReceiptFlow {
+  requestId: string
+  reference: string
+  purpose: string
+  category: string
+  paidAmount: number
+  step: 'photo' | 'number' | 'supplier' | 'tin' | 'date' | 'base' | 'vat'
+  documentId?: string | null
+  photo?: { fileId: string; isDocument: boolean }
+  fromGroup?: { chatId: number; messageId: number }
+  supplierDefault?: string | null
+  tinDefault?: string | null
+  number?: string
+  supplier?: string
+  tin?: string | null
+  date?: string
+  base?: number
+}
 interface SessionData {
+  receipt?: ReceiptFlow
   pay?: PayFlow
   awaitingReason?: AwaitingReason
   awaitingReply?: AwaitingReply
@@ -306,6 +328,7 @@ async function buildBot(): Promise<Bot<BotContext>> {
     ctx.session.awaitingReason = undefined
     ctx.session.awaitingReply = undefined
     ctx.session.settle = undefined
+    ctx.session.receipt = undefined
     await ctx.reply('Cancelled.')
   })
 
@@ -313,6 +336,7 @@ async function buildBot(): Promise<Bot<BotContext>> {
   bot.command('pay', async (ctx) => {
     ctx.session.awaitingReply = undefined
     ctx.session.settle = undefined
+    ctx.session.receipt = undefined
     ctx.session.pay = { step: 'amount' }
     await ctx.reply('How much is the payment, in ETB? (e.g. 12500)')
   })
@@ -340,6 +364,7 @@ async function buildBot(): Promise<Bot<BotContext>> {
 
   // ── /skip — skip the project step or the document step ────────────────────
   bot.command('skip', async (ctx) => {
+    if (ctx.session.receipt) { await receiptSkip(ctx); return }
     const st = ctx.session.settle
     if (st) {
       if (st.step === 'proof' && st.hasProof) { await settleNext(ctx); return }
@@ -370,6 +395,15 @@ async function buildBot(): Promise<Bot<BotContext>> {
   bot.on('callback_query:data', async (ctx) => {
     const data = ctx.callbackQuery.data
 
+    // VAT choice while recording a receipt
+    if (data.startsWith('rcptvat:')) {
+      const rf = ctx.session.receipt
+      await ctx.answerCallbackQuery()
+      if (!rf || rf.step !== 'vat' || rf.base == null) return
+      await finishReceipt(ctx, data === 'rcptvat:std' ? standardVat(rf.base) : 0)
+      return
+    }
+
     // Project chosen during the /pay flow
     if (data.startsWith('payproj:')) {
       const pay = ctx.session.pay
@@ -391,6 +425,11 @@ async function buildBot(): Promise<Bot<BotContext>> {
       }
       if (action === 'pay') {
         await startSettle(ctx, requestId)
+        return
+      }
+      if (action === 'rcpt') {
+        await ctx.answerCallbackQuery()
+        await startReceipt(ctx, requestId)
         return
       }
       await handleApprovalCallback(ctx, action as PaymentAction, requestId)
@@ -415,6 +454,12 @@ async function buildBot(): Promise<Bot<BotContext>> {
     // A pending clarification answer comes next.
     if (ctx.session.awaitingReply) {
       await sendReply(ctx, ctx.message.text)
+      return
+    }
+
+    // Receipt details, typed from the photo.
+    if (ctx.session.receipt) {
+      await receiptText(ctx, ctx.message.text.trim())
       return
     }
 
@@ -458,6 +503,31 @@ async function buildBot(): Promise<Bot<BotContext>> {
   bot.on(['message:photo', 'message:document'], async (ctx) => {
     if (isGroupChat(ctx.chat.type)) {
       await attachByReference(bot, ctx)
+      return
+    }
+
+    // Receipt photo.
+    const rf = ctx.session.receipt
+    if (rf) {
+      if (rf.step !== 'photo') {
+        await ctx.reply('The receipt photo is already saved. Type the requested detail, or /cancel.')
+        return
+      }
+      const fileId = ctx.message.photo?.at(-1)?.file_id ?? ctx.message.document?.file_id
+      const fileName = ctx.message.document?.file_name ?? `${rf.reference}-receipt-${Date.now()}.jpg`
+      try {
+        const path = await uploadTelegramFile(bot, fileId!, fileName, rf.requestId, ctx.profile!.id)
+        rf.documentId = await attachDocument({
+          requestId: rf.requestId, kind: 'receipt', url: path, fileName, uploadedBy: ctx.profile!.id,
+          mimeType: ctx.message.document?.mime_type ?? (ctx.message.photo ? 'image/jpeg' : null),
+        })
+        rf.photo = { fileId: fileId!, isDocument: !ctx.message.photo }
+      } catch {
+        await ctx.reply('I could not save that file. Please send it again.')
+        return
+      }
+      rf.step = 'number'
+      await receiptAsk(ctx)
       return
     }
 
@@ -589,11 +659,28 @@ async function attachByReference(bot: Bot<BotContext>, ctx: BotContext) {
   const kind = guessDocKind(msg.caption ?? '', { isFinance: FINANCE_ROLES.includes(profile.role), status: pr.status })
   const fileId = msg.photo?.at(-1)?.file_id ?? msg.document?.file_id
   const fileName = msg.document?.file_name ?? `${ref}-${kind}-${Date.now()}.jpg`
+  let documentId: string
   try {
     const path = await uploadTelegramFile(bot, fileId!, fileName, pr.id, profile.id)
-    await attachDocument({ requestId: pr.id, kind, url: path, fileName, uploadedBy: profile.id, mimeType: msg.document?.mime_type ?? (msg.photo ? 'image/jpeg' : null) })
+    documentId = await attachDocument({ requestId: pr.id, kind, url: path, fileName, uploadedBy: profile.id, mimeType: msg.document?.mime_type ?? (msg.photo ? 'image/jpeg' : null) })
   } catch {
     await ctx.reply(`I could not save that file to ${ref}. Please try again.`, replyTo)
+    return
+  }
+
+  // A supplier receipt from the requester or finance: collect its numbers in
+  // the private chat (unless they are busy with another step there).
+  const s = ctx.session
+  const busy = !!(s.pay || s.settle || s.awaitingReply || s.awaitingReason || s.receipt)
+  const canRecord = kind === 'receipt' && RECEIPT_STATUSES.includes(pr.status)
+    && (profile.id === pr.requester_id || FINANCE_ROLES.includes(profile.role))
+  if (canRecord && !busy) {
+    await ctx.reply(`📎 Saved to ${ref} as Receipt.` + (inGroup ? ' I have sent you a private message to record its details.' : ''), replyTo)
+    await startReceipt(ctx, pr.id, {
+      documentId,
+      photo: { fileId: fileId!, isDocument: !msg.photo },
+      fromGroup: inGroup ? { chatId: ctx.chat!.id, messageId: msg.message_id } : undefined,
+    })
     return
   }
   await ctx.reply(
@@ -601,6 +688,200 @@ async function attachByReference(bot: Bot<BotContext>, ctx: BotContext) {
     (kind === 'receipt' ? ' Finance will record the receipt number.' : ''),
     replyTo
   )
+}
+
+// ── Supplier receipt flow ───────────────────────────────────────────────────
+const RECEIPT_STATUSES = ['approved', 'processing', 'paid', 'posted']
+
+/** Send to the person's private chat (the receipt flow always runs there). */
+async function dm(ctx: BotContext, text: string, extra: Record<string, unknown> = {}) {
+  try {
+    await ctx.api.sendMessage(ctx.from!.id, text, extra)
+  } catch {
+    /* they may have blocked the bot */
+  }
+}
+
+/** Start recording a supplier receipt for a request (button, or a captioned photo). */
+async function startReceipt(
+  ctx: BotContext,
+  requestId: string,
+  opts: { documentId?: string; photo?: ReceiptFlow['photo']; fromGroup?: ReceiptFlow['fromGroup'] } = {}
+) {
+  const profile = ctx.profile!
+  const { data: pr } = await admin()
+    .from('payment_requests')
+    .select('id, reference, purpose, status, category, amount, requester_id, vendor:vendors(name, tin)')
+    .eq('id', requestId)
+    .maybeSingle()
+  if (!pr) { await dm(ctx, 'Request not found.'); return }
+  if (profile.id !== pr.requester_id && !FINANCE_ROLES.includes(profile.role)) {
+    await dm(ctx, `Only the requester or finance can record the receipt for ${pr.reference}.`)
+    return
+  }
+  if (!RECEIPT_STATUSES.includes(pr.status)) {
+    await dm(ctx, `${pr.reference} is ${pr.status}: receipts are recorded once it is approved.`)
+    return
+  }
+  const vendor = (Array.isArray(pr.vendor) ? pr.vendor[0] : pr.vendor) as { name: string; tin: string | null } | null
+  ctx.session.pay = undefined
+  ctx.session.settle = undefined
+  ctx.session.awaitingReply = undefined
+  ctx.session.awaitingReason = undefined
+  ctx.session.receipt = {
+    requestId: pr.id,
+    reference: pr.reference,
+    purpose: pr.purpose,
+    category: pr.category ?? 'purchase',
+    paidAmount: Number(pr.amount),
+    step: opts.documentId ? 'number' : 'photo',
+    documentId: opts.documentId ?? null,
+    photo: opts.photo,
+    fromGroup: opts.fromGroup,
+    supplierDefault: vendor?.name ?? null,
+    tinDefault: vendor?.tin ?? null,
+  }
+  await receiptAsk(ctx)
+}
+
+/** Ask for whatever the current step needs. */
+async function receiptAsk(ctx: BotContext) {
+  const rf = ctx.session.receipt!
+  const head = `🧾 ${rf.reference} — `
+  switch (rf.step) {
+    case 'photo':
+      await dm(ctx, `${head}send a clear photo (or PDF) of the supplier receipt. /cancel to stop.`)
+      return
+    case 'number':
+      await dm(ctx, `${head}type the receipt number exactly as printed.`)
+      return
+    case 'supplier':
+      await dm(ctx, rf.supplierDefault
+        ? `Supplier name? /skip to use "${rf.supplierDefault}".`
+        : 'Supplier name, as printed on the receipt?')
+      return
+    case 'tin':
+      await dm(ctx, `Supplier TIN (10 digits)?${rf.tinDefault ? ` /skip to use ${rf.tinDefault}.` : ' /skip if it is not on the receipt.'}`)
+      return
+    case 'date':
+      await dm(ctx, 'Receipt date in the Gregorian calendar (DD/MM/YYYY)? /skip for today.')
+      return
+    case 'base':
+      await dm(ctx, 'Amount before VAT (ETB)? If the receipt shows no VAT, type the total.')
+      return
+    case 'vat': {
+      const std = standardVat(rf.base ?? 0)
+      await dm(ctx, 'VAT on the receipt? Tap a button or type the amount.', {
+        reply_markup: new InlineKeyboard()
+          .text(`15% = ${formatETB(std)}`, 'rcptvat:std')
+          .text('No VAT', 'rcptvat:none'),
+      })
+      return
+    }
+  }
+}
+
+async function receiptText(ctx: BotContext, text: string) {
+  const rf = ctx.session.receipt!
+  switch (rf.step) {
+    case 'photo':
+      await dm(ctx, 'First send the receipt photo (or /cancel).')
+      return
+    case 'number':
+      if (!text || text.length > 40) { await dm(ctx, 'Type the receipt number (up to 40 characters).'); return }
+      rf.number = text
+      rf.step = 'supplier'
+      break
+    case 'supplier':
+      if (text.length < 2) { await dm(ctx, 'Type the supplier name.'); return }
+      rf.supplier = text
+      rf.step = 'tin'
+      break
+    case 'tin': {
+      const tin = parseTin(text)
+      if (!tin) { await dm(ctx, 'A TIN is 10 digits, e.g. 0012345678. Type it again, or /skip.'); return }
+      rf.tin = tin
+      rf.step = 'date'
+      break
+    }
+    case 'date': {
+      const date = parseReceiptDate(text, addisToday())
+      if (!date) { await dm(ctx, 'Type the date as DD/MM/YYYY (Gregorian), e.g. 05/12/2026, or /skip for today.'); return }
+      rf.date = date
+      rf.step = 'base'
+      break
+    }
+    case 'base': {
+      const base = parseAmount(text)
+      if (base == null || base <= 0) { await dm(ctx, 'Type the amount as a number, e.g. 10434.78'); return }
+      rf.base = base
+      rf.step = 'vat'
+      break
+    }
+    case 'vat': {
+      const vat = parseAmount(text)
+      if (vat == null || vat > (rf.base ?? 0)) { await dm(ctx, 'Type the VAT amount as a number (0 if none), or tap a button.'); return }
+      await finishReceipt(ctx, vat)
+      return
+    }
+  }
+  await receiptAsk(ctx)
+}
+
+async function receiptSkip(ctx: BotContext) {
+  const rf = ctx.session.receipt!
+  if (rf.step === 'supplier' && rf.supplierDefault) { rf.supplier = rf.supplierDefault; rf.step = 'tin' }
+  else if (rf.step === 'tin') { rf.tin = rf.tinDefault ?? null; rf.step = 'date' }
+  else if (rf.step === 'date') { rf.date = addisToday(); rf.step = 'base' }
+  else if (rf.step === 'vat') { await finishReceipt(ctx, 0); return }
+  else { await dm(ctx, 'This one is needed. Type it, or /cancel.'); return }
+  await receiptAsk(ctx)
+}
+
+/** Save the receipt, confirm, and share it in the group (purchases only). */
+async function finishReceipt(ctx: BotContext, vat: number) {
+  const rf = ctx.session.receipt!
+  ctx.session.receipt = undefined
+  const result = await addSupplierReceipt({
+    requestId: rf.requestId,
+    actorId: ctx.profile!.id,
+    supplierName: rf.supplier!,
+    supplierTin: rf.tin ?? null,
+    receiptNumber: rf.number!,
+    receiptDate: rf.date ?? addisToday(),
+    amountBeforeVat: rf.base!,
+    vatAmount: vat,
+    documentId: rf.documentId ?? null,
+  })
+  if (!result.ok) {
+    // Keep the photo; let them correct the details (e.g. a mistyped number).
+    ctx.session.receipt = { ...rf, step: 'number' }
+    await dm(ctx, `Not recorded: ${result.error}\nThe photo is kept. Type the receipt number again to correct it, or /cancel.`)
+    return
+  }
+  const line = receiptLine({ supplier: rf.supplier!, number: rf.number!, base: rf.base!, vat })
+  const warn = amountMismatch(rf.base! + vat, rf.paidAmount)
+  await dm(ctx, `✅ Receipt recorded on ${rf.reference}\n${line}${warn ? `\n\n${warn}` : ''}`)
+
+  if (rf.category !== 'purchase') return
+  try {
+    const who = ctx.profile!.name
+    if (rf.fromGroup) {
+      await ctx.api.sendMessage(rf.fromGroup.chatId, `🧾 Recorded: ${line}`,
+        { reply_parameters: { message_id: rf.fromGroup.messageId, allow_sending_without_reply: true } })
+      return
+    }
+    const { data: groups } = await admin().from('telegram_groups').select('chat_id')
+    const caption = `🧾 Supplier receipt for ${rf.reference} — ${rf.purpose}\n${line}\nFrom ${who}`
+    for (const g of groups ?? []) {
+      const chat = Number(g.chat_id)
+      if (rf.photo?.isDocument) await ctx.api.sendDocument(chat, rf.photo.fileId, { caption })
+      else if (rf.photo) await ctx.api.sendPhoto(chat, rf.photo.fileId, { caption })
+      else await ctx.api.sendMessage(chat, caption)
+    }
+  } catch {
+    /* sharing is best effort */
+  }
 }
 async function projectKeyboard(): Promise<InlineKeyboard> {
   const { data } = await admin()
@@ -713,6 +994,7 @@ async function startSettle(ctx: BotContext, requestId: string) {
   ctx.session.pay = undefined
   ctx.session.awaitingReason = undefined
   ctx.session.awaitingReply = undefined
+  ctx.session.receipt = undefined
   ctx.session.settle = {
     requestId: pr.id,
     reference: pr.reference,
@@ -802,6 +1084,7 @@ async function startReply(ctx: BotContext, requestId: string) {
   ctx.session.pay = undefined
   ctx.session.awaitingReason = undefined
   ctx.session.settle = undefined
+  ctx.session.receipt = undefined
   ctx.session.awaitingReply = { requestId: pr.id, reference: pr.reference, attached: 0 }
   await ctx.answerCallbackQuery()
   await ctx.reply(

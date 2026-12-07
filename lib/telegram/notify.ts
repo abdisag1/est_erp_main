@@ -89,8 +89,13 @@ export async function sendReadyToPayTelegram(chatId: number, pr: PaymentRequest)
 }
 
 /** Plain (unformatted) status message — avoids MarkdownV2 escaping pitfalls. */
-export async function sendStatusUpdateTelegram(chatId: number, text: string): Promise<void> {
-  await call('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true })
+export async function sendStatusUpdateTelegram(chatId: number, text: string, replyMarkup?: Record<string, unknown>): Promise<void> {
+  await call('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true, ...(replyMarkup ? { reply_markup: replyMarkup } : {}) })
+}
+
+/** Button under the "Paid" message: record the supplier receipt. */
+export function sendReceiptButton(prId: string) {
+  return { inline_keyboard: [[{ text: '🧾 Send receipt', callback_data: `fin:rcpt:${prId}` }]] }
 }
 
 export interface ClarificationReply {

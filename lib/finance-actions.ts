@@ -23,6 +23,7 @@ import {
   sendClarificationTelegram,
   sendReadyToPayTelegram,
   sendFileTelegram,
+  sendReceiptButton,
   sendStatusUpdateTelegram,
 } from '@/lib/telegram/notify'
 import { paidGroupNotice } from '@/lib/telegram/group'
@@ -616,7 +617,7 @@ async function sharePaymentProof(admin: SupabaseClient, pr: PaymentRequest, requ
     `💵 Paid: ${pr.reference} — ${formatETB(pr.amount, pr.currency)}`,
     pr.purpose,
     pr.payer?.name ? `Paid by ${pr.payer.name}${pr.transaction_ref ? ` · ref ${pr.transaction_ref}` : ''}` : '',
-    needsReceipt ? `\nNow send the supplier receipt: a photo captioned ${pr.reference}.` : '',
+    needsReceipt ? `\nNow tap 🧾 Send receipt and send a photo of the supplier receipt.` : '',
   ].filter(Boolean).join('\n')
 
   let groups: { chat_id: number }[] = []
@@ -629,7 +630,8 @@ async function sharePaymentProof(admin: SupabaseClient, pr: PaymentRequest, requ
   const groupText = paidGroupNotice(pr)
   const sends: Promise<unknown>[] = []
   if (requesterChat) {
-    sends.push(proof ? sendFileTelegram(requesterChat, proof, toRequester) : sendStatusUpdateTelegram(requesterChat, toRequester))
+    const markup = needsReceipt ? sendReceiptButton(pr.id) : undefined
+    sends.push(proof ? sendFileTelegram(requesterChat, proof, toRequester, markup) : sendStatusUpdateTelegram(requesterChat, toRequester, markup))
   }
   for (const g of groups) {
     const chat = Number(g.chat_id)
