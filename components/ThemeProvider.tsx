@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, useCallback } from 'react'
 
-export type Theme = 'forest' | 'ocean' | 'earth' | 'dark'
+export type Theme = 'forest' | 'dark'
 
 export const THEMES: {
   id: Theme
@@ -13,10 +13,9 @@ export const THEMES: {
   accent: string
   dark?: boolean
 }[] = [
-  { id: 'forest', label: 'Forest',    description: 'Deep green & amber — brand default', primary: '#1db89d', sidebar: '#1b4332', accent: '#f5a623' },
-  { id: 'ocean',  label: 'Ocean',     description: 'Teal & amber',                       primary: '#16b3c6', sidebar: '#0c3b50', accent: '#f5a623' },
-  { id: 'earth',  label: 'Earth',     description: 'Olive green & golden yellow',        primary: '#5a9e46', sidebar: '#2d4a22', accent: '#f5c518' },
-  { id: 'dark',   label: 'Dark Mode', description: 'Dark background throughout',         primary: '#38bdf8', sidebar: '#020617', accent: '#f59e0b', dark: true },
+  // Brand guideline palette: Deep Green, Dark Teal, Warm Gold.
+  { id: 'forest', label: 'EverSpark', description: 'Brand colours — default',      primary: '#109589', sidebar: '#134E4A', accent: '#BFAB30' },
+  { id: 'dark',   label: 'Dark Mode', description: 'Brand colours on a dark background', primary: '#109589', sidebar: '#071513', accent: '#BFAB30', dark: true },
 ]
 
 const ThemeCtx = createContext<{ theme: Theme; setTheme: (t: Theme) => void }>({

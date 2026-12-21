@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Clock, LogOut } from 'lucide-react'
+import { AuthBrand } from '@/components/brand/BrandLogo'
 
 export default function PendingPage() {
   const router = useRouter()
@@ -23,18 +24,7 @@ export default function PendingPage() {
     <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
       <div className="bg-white rounded-2xl shadow-xl p-10 max-w-md w-full text-center">
         {/* Logo */}
-        <div className="flex items-center justify-center gap-3 mb-8">
-          <div className="w-11 h-11 rounded-xl flex items-center justify-center" style={{ background: '#1b4332' }}>
-            <svg width="30" height="18" viewBox="0 0 52 30" fill="none">
-              <path d="M26 15C21 8 13 4 7 8C1 12 2 22 9 25C16 28 23 21 26 15C29 9 37 4 43 7C49 10 50 20 44 24C38 28 30 21 26 15Z"
-                stroke="#1db89d" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          </div>
-          <div className="text-left">
-            <p className="text-xs text-slate-400 leading-none font-medium">Ever Spark Tech</p>
-            <p className="font-bold text-slate-900 text-sm leading-none mt-0.5">ERP System</p>
-          </div>
-        </div>
+        <AuthBrand centered />
 
         <div className="w-16 h-16 rounded-full bg-amber-100 flex items-center justify-center mx-auto mb-5">
           <Clock className="w-8 h-8 text-amber-600" />

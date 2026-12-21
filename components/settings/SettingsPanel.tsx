@@ -397,9 +397,9 @@ export function SettingsPanel({ profile, isAdmin }: SettingsPanelProps) {
                     {/* Colour preview */}
                     {isDark ? (
                       <div className="h-16 flex">
-                        <div className="w-1/3" style={{ background: '#020617' }} />
-                        <div className="w-1/3" style={{ background: '#1e293b' }} />
-                        <div className="w-1/3" style={{ background: '#38bdf8' }} />
+                        <div className="w-1/3" style={{ background: t.sidebar }} />
+                        <div className="w-1/3" style={{ background: '#12302d' }} />
+                        <div className="w-1/3" style={{ background: t.primary }} />
                       </div>
                     ) : (
                       <div className="h-16 flex">

@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { cn } from '@/lib/utils'
+import { BrandLogo } from '@/components/brand/BrandLogo'
 import { createClient } from '@/lib/supabase/client'
 import {
   LayoutDashboard, Users, CheckSquare, BarChart2,
@@ -26,17 +27,6 @@ const navItems = [
   { href: '/dashboard/leave',    label: 'Leave',         icon: Umbrella,         roles: null },
   { href: '/dashboard/settings', label: 'Settings',      icon: Settings,         roles: null },
 ]
-
-function LogoMark({ size = 30 }: { size?: number }) {
-  return (
-    <svg width={size} height={size * 0.58} viewBox="0 0 52 30" fill="none" aria-hidden>
-      <path
-        d="M26 15 C21 8 13 4 7 8 C1 12 2 22 9 25 C16 28 23 21 26 15 C29 9 37 4 43 7 C49 10 50 20 44 24 C38 28 30 21 26 15Z"
-        stroke="var(--color-primary)" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
 
 interface SidebarProps {
   userName: string
@@ -85,11 +75,8 @@ export function Sidebar({ userName, userRole, userId }: SidebarProps) {
 
         {/* Centre logo */}
         <div className="flex items-center gap-2">
-          <LogoMark size={26} />
-          <div className="leading-tight">
-            <p className="text-[10px] font-medium" style={{ color: 'var(--sidebar-text)' }}>Ever Spark Tech</p>
-            <p className="text-xs font-bold text-white leading-none">ERP</p>
-          </div>
+          <BrandLogo variant="on-dark" height={22} eager />
+          <span className="text-[10px] font-semibold tracking-[0.18em]" style={{ color: 'var(--color-accent)' }}>ERP</span>
         </div>
 
         <NotificationBell />
@@ -120,17 +107,9 @@ export function Sidebar({ userName, userRole, userId }: SidebarProps) {
           className="flex items-center justify-between px-5 py-4 shrink-0"
           style={{ borderBottom: '1px solid var(--sidebar-border)' }}
         >
-          <div className="flex items-center gap-2.5">
-            <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-              style={{ background: 'rgba(255,255,255,0.12)' }}
-            >
-              <LogoMark size={30} />
-            </div>
-            <div className="leading-tight">
-              <p className="text-[11px] font-medium" style={{ color: 'var(--sidebar-text)' }}>Ever Spark Tech</p>
-              <p className="text-sm font-bold text-white tracking-wide">ERP</p>
-            </div>
+          <div className="flex flex-col gap-1 py-1">
+            <BrandLogo variant="on-dark" height={30} eager />
+            <span className="text-[10px] font-semibold tracking-[0.22em] pl-0.5" style={{ color: 'var(--color-accent)' }}>ERP SYSTEM</span>
           </div>
           {/* Close button — mobile only */}
           <button
@@ -152,7 +131,7 @@ export function Sidebar({ userName, userRole, userId }: SidebarProps) {
                 key={href}
                 href={href}
                 className="flex items-center gap-3 px-3 py-3 lg:py-2.5 rounded-lg text-sm font-medium transition-colors"
-                style={active ? { background: 'var(--sidebar-active)', color: '#fff' } : undefined}
+                style={active ? { background: 'var(--sidebar-active)', color: '#fff', boxShadow: 'inset 3px 0 0 var(--color-accent)' } : undefined}
                 onMouseEnter={(e) => {
                   if (!active) {
                     (e.currentTarget as HTMLElement).style.background = 'var(--sidebar-hover)'

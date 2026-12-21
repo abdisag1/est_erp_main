@@ -1,23 +1,28 @@
 import type { Metadata } from 'next'
-import { Space_Grotesk } from 'next/font/google'
+import { Outfit } from 'next/font/google'
 import './globals.css'
 
-const spaceGrotesk = Space_Grotesk({
+// Brand typeface is Gilroy (commercial). Outfit, a free geometric sans with
+// near-identical proportions, stands in until a Gilroy web licence is added:
+// then put the .woff2 files in app/fonts and switch to next/font/local with
+// variable '--font-brand'.
+const brandFont = Outfit({
   subsets: ['latin'],
-  variable: '--font-space-grotesk',
+  weight: ['300', '400', '500', '600', '700', '800'],
+  variable: '--font-brand',
   display: 'swap',
 })
 
 export const metadata: Metadata = {
-  title: 'Ever Spark Tech ERP',
-  description: 'Internal ERP System for Ever Spark Technologies',
+  title: 'EverSpark ERP',
+  description: 'Internal ERP system for EverSpark Technologies PLC',
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html
       lang="en"
-      className={`${spaceGrotesk.variable} h-full antialiased`}
+      className={`${brandFont.variable} h-full antialiased`}
       suppressHydrationWarning
       data-theme="forest"
     >
@@ -25,7 +30,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem('es-theme');if(['forest','ocean','earth','dark'].includes(t))document.documentElement.setAttribute('data-theme',t)}catch(e){}})()`,
+            __html: `(function(){try{var t=localStorage.getItem('es-theme');if(['forest','dark'].includes(t))document.documentElement.setAttribute('data-theme',t)}catch(e){}})()`,
           }}
         />
       </head>

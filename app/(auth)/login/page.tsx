@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { toast } from 'sonner'
 import { CheckCircle2 } from 'lucide-react'
+import { AuthBrand } from '@/components/brand/BrandLogo'
 
 type Mode = 'login' | 'signup' | 'forgot'
 
@@ -65,25 +66,10 @@ export default function LoginPage() {
     setForm({ name: '', email: '', password: '' })
   }
 
-  const Logo = () => (
-    <div className="flex items-center gap-3 mb-8">
-      <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0" style={{ background: '#1b4332' }}>
-        <svg width="30" height="18" viewBox="0 0 52 30" fill="none">
-          <path d="M26 15C21 8 13 4 7 8C1 12 2 22 9 25C16 28 23 21 26 15C29 9 37 4 43 7C49 10 50 20 44 24C38 28 30 21 26 15Z"
-            stroke="#1db89d" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"/>
-        </svg>
-      </div>
-      <div>
-        <p className="text-xs text-slate-400 leading-none font-medium">Ever Spark Tech</p>
-        <p className="font-bold text-slate-900 leading-none mt-0.5">ERP System</p>
-      </div>
-    </div>
-  )
-
   return (
     <div className="w-full max-w-md">
       <div className="bg-white rounded-2xl shadow-xl p-6 sm:p-8">
-        <Logo />
+        <AuthBrand />
 
         {/* ── Forgot password success state ── */}
         {mode === 'forgot' && forgotSent ? (
@@ -140,7 +126,7 @@ export default function LoginPage() {
                 type="submit"
                 disabled={loading}
                 className="w-full disabled:opacity-60 text-white font-medium py-2.5 rounded-lg text-sm transition-colors"
-                style={{ background: 'var(--color-primary, #1b4332)' }}
+                style={{ background: 'var(--color-primary)' }}
               >
                 {loading ? 'Please wait…' :
                  mode === 'login'  ? 'Sign in' :
