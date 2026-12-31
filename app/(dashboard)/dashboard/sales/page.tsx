@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { Header } from '@/components/layout/Header'
 import { SalesModule } from '@/components/sales/SalesModule'
 import { COLLECTION_SELECT, INVOICE_SELECT, SALES_ROLES } from '@/lib/finance-sales'
@@ -7,9 +8,8 @@ import type { BankAccount, Collection, Customer, SalesInvoice } from '@/types/sa
 
 export default async function SalesPage() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user, profile } = await getCurrentUser()
   if (!user) return null
-  const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
   if (!profile || !SALES_ROLES.includes(profile.role)) redirect('/dashboard')
 
   // RLS lets finance roles read these tables directly.

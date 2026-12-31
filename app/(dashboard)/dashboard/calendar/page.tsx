@@ -1,11 +1,12 @@
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { Header } from '@/components/layout/Header'
 import { CalendarView } from '@/components/calendar/CalendarView'
 import type { Profile } from '@/types'
 
 export default async function CalendarPage() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user } = await getCurrentUser()
 
   const [{ data: tasks }, { data: profiles }] = await Promise.all([
     supabase

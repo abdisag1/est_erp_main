@@ -12,6 +12,14 @@ interface NotificationCtx {
   loading: boolean
 }
 
+/** Newest first, no duplicates (a row can come from both the list and Realtime). */
+function mergeById(a: Notification[], b: Notification[]): Notification[] {
+  const seen = new Set<string>()
+  return [...a, ...b]
+    .filter((n) => (seen.has(n.id) ? false : (seen.add(n.id), true)))
+    .sort((x, y) => y.created_at.localeCompare(x.created_at))
+}
+
 const Ctx = createContext<NotificationCtx>({
   notifications: [],
   unreadCount: 0,
@@ -34,13 +42,22 @@ export function NotificationProvider({
   useEffect(() => {
     if (!userId) return
 
-    async function init() {
-      await fetch('/api/notifications/check-deadlines', { method: 'POST' })
-      const res = await fetch('/api/notifications')
-      if (res.ok) setNotifications(await res.json())
-      setLoading(false)
+    // Load the list straight away; the deadline check runs alongside it and
+    // its new reminders arrive through the Realtime subscription below.
+    async function load() {
+      try {
+        const res = await fetch('/api/notifications')
+        if (res.ok) {
+          const list = (await res.json()) as Notification[]
+          // Keep anything Realtime delivered while the list was loading.
+          setNotifications((prev) => mergeById(prev, list))
+        }
+      } finally {
+        setLoading(false)
+      }
     }
-    init()
+    load()
+    fetch('/api/notifications/check-deadlines', { method: 'POST' }).catch(() => {})
   }, [userId])
 
   // Single Realtime subscription for the whole app
@@ -53,7 +70,7 @@ export function NotificationProvider({
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` },
         (payload) => {
-          setNotifications((prev) => [payload.new as Notification, ...prev])
+          setNotifications((prev) => mergeById([payload.new as Notification], prev))
         }
       )
       .subscribe()

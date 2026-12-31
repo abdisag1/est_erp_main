@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { m, LazyMotion, domAnimation, AnimatePresence } from 'framer-motion'
 import { X, Send, Plus, Trash2, Flag, CalendarDays, ListChecks, Check } from 'lucide-react'
 import { Badge, priorityVariant, statusVariant } from '@/components/ui/badge'
 import { Avatar } from '@/components/ui/avatar'
@@ -75,12 +75,13 @@ export function TaskDetail({ task, subtasks, onClose, onAddSubtask, onSubtaskDel
   const subPct = totalSubs > 0 ? Math.round((doneSubs / totalSubs) * 100) : null
 
   return (
-    <AnimatePresence>
+    <LazyMotion features={domAnimation}>
+      <AnimatePresence>
       {task && (
         <div className="fixed inset-0 z-40 flex">
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+          <m.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="absolute inset-0 bg-black/30" onClick={onClose} />
-          <motion.div
+          <m.div
             initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }}
             transition={{ type: 'spring', damping: 30, stiffness: 300 }}
             className="relative ml-auto w-full max-w-md bg-white shadow-xl flex flex-col h-full"
@@ -273,9 +274,10 @@ export function TaskDetail({ task, subtasks, onClose, onAddSubtask, onSubtaskDel
                 </button>
               </div>
             </div>
-          </motion.div>
+          </m.div>
         </div>
       )}
     </AnimatePresence>
+      </LazyMotion>
   )
 }

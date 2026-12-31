@@ -1,14 +1,14 @@
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { KPIDashboard } from '@/components/kpi/KPIDashboard'
 import { Header } from '@/components/layout/Header'
 import type { KPI, Profile, EmployeeOfMonth } from '@/types'
 
 export default async function KPIPage() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user, profile } = await getCurrentUser()
   if (!user) return null
 
-  const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
   const isAdmin = profile?.role === 'admin'
 
   const now = new Date()

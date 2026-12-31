@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import Link from 'next/link'
 import {
   Users,
@@ -61,16 +62,8 @@ function StatCard({
 
 export default async function DashboardPage() {
   const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  const { user, profile } = await getCurrentUser()
   if (!user) return null
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('name, role')
-    .eq('id', user.id)
-    .single()
 
   const [{ data: leadsData }, { data: tasksData }] = await Promise.all([
     supabase

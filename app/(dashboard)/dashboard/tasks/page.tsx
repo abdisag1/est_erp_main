@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { TaskBoard } from '@/components/tasks/TaskBoard'
 import { Header } from '@/components/layout/Header'
 import type { Task, Project, Milestone, Profile } from '@/types'
@@ -9,12 +10,11 @@ function isFkError(msg: string) {
 
 export default async function TasksPage() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user, profile: selfProfile } = await getCurrentUser()
 
-  // Fetch tasks — try full join first, fall back if FK columns not yet added
-  let tasks: Task[] = []
-  {
-    const { data, error } = await supabase
+  // All independent — fetch in parallel.
+  const [fullTasks, { data: projectRows }, { data: milestoneRows }, { data: profiles }] = await Promise.all([
+    supabase
       .from('tasks')
       .select(`
         *,
@@ -23,8 +23,16 @@ export default async function TasksPage() {
         milestone:milestones!tasks_milestone_id_fkey(id, name)
       `)
       .order('position', { ascending: true })
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: false }),
+    supabase.from('projects').select('*').eq('status', 'active').order('name'),
+    supabase.from('milestones').select('*').order('due_date', { ascending: true }),
+    supabase.from('profiles').select('id, name, role').order('name'),
+  ])
 
+  // Tasks — full join first, fall back if FK columns not yet added
+  let tasks: Task[] = []
+  {
+    const { data, error } = fullTasks
     if (!error) {
       tasks = (data as Task[]) ?? []
     } else if (isFkError(error.message)) {
@@ -37,22 +45,8 @@ export default async function TasksPage() {
     }
   }
 
-  let projects: Project[] = []
-  {
-    const { data } = await supabase.from('projects').select('*').eq('status', 'active').order('name')
-    projects = (data as Project[]) ?? []
-  }
-
-  let milestones: Milestone[] = []
-  {
-    const { data } = await supabase.from('milestones').select('*').order('due_date', { ascending: true })
-    milestones = (data as Milestone[]) ?? []
-  }
-
-  const [{ data: profiles }, { data: selfProfile }] = await Promise.all([
-    supabase.from('profiles').select('id, name, role').order('name'),
-    supabase.from('profiles').select('role').eq('id', user!.id).single(),
-  ])
+  const projects = (projectRows as Project[]) ?? []
+  const milestones = (milestoneRows as Milestone[]) ?? []
 
   return (
     <div>

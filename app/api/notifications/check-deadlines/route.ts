@@ -19,33 +19,31 @@ export async function POST() {
 
   if (!tasks?.length) return NextResponse.json({ created: 0 })
 
-  let created = 0
-  for (const task of tasks) {
+  // One lookup for today's existing reminders, then one bulk insert
+  // (was one or two queries per task).
+  const { data: existing } = await supabase
+    .from('notifications')
+    .select('task_id')
+    .eq('user_id', user.id)
+    .in('task_id', tasks.map((t) => t.id))
+    .in('type', ['task_due', 'task_overdue'])
+    .gte('created_at', todayStart)
+  const done = new Set((existing ?? []).map((n) => n.task_id))
+
+  const rows = tasks.filter((t) => !done.has(t.id)).map((task) => {
     const isOverdue = task.due_date < today
-
-    // Check if we already sent this notification today (avoid duplicates)
-    const { data: existing } = await supabase
-      .from('notifications')
-      .select('id')
-      .eq('task_id', task.id)
-      .eq('user_id', user.id)
-      .in('type', ['task_due', 'task_overdue'])
-      .gte('created_at', todayStart)
-      .maybeSingle()
-
-    if (!existing) {
-      await supabase.from('notifications').insert({
-        user_id: user.id,
-        title: isOverdue ? 'Task overdue' : 'Task due today',
-        message: isOverdue
-          ? `"${task.title}" is overdue — it was due on ${task.due_date}`
-          : `"${task.title}" is due today`,
-        type: isOverdue ? 'task_overdue' : 'task_due',
-        task_id: task.id,
-      })
-      created++
+    return {
+      user_id: user.id,
+      title: isOverdue ? 'Task overdue' : 'Task due today',
+      message: isOverdue
+        ? `"${task.title}" is overdue — it was due on ${task.due_date}`
+        : `"${task.title}" is due today`,
+      type: isOverdue ? 'task_overdue' : 'task_due',
+      task_id: task.id,
     }
-  }
+  })
+  if (rows.length) await supabase.from('notifications').insert(rows)
+  const created = rows.length
 
   return NextResponse.json({ created })
 }

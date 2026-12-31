@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { Header } from '@/components/layout/Header'
 import { FinanceModule } from '@/components/finance/FinanceModule'
 import type {
@@ -15,10 +16,9 @@ const LIST_SELECT = `*,
 
 export default async function FinancePage() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user, profile } = await getCurrentUser()
   if (!user) return null
 
-  const { data: profile } = await supabase.from('profiles').select('id, name, role').eq('id', user.id).single()
   const role = profile?.role ?? 'operations'
 
   const [
@@ -29,7 +29,7 @@ export default async function FinancePage() {
     { data: accounts },
     { data: people },
   ] = await Promise.all([
-    supabase.from('payment_requests').select(LIST_SELECT).order('created_at', { ascending: false }),
+    supabase.from('payment_requests').select(LIST_SELECT).order('created_at', { ascending: false }).limit(1000),
     supabase.from('projects').select('id, name, lead_id').eq('status', 'active').order('name'),
     supabase.from('vendors').select('*').order('name'),
     supabase.from('cost_centers').select('*').order('code'),

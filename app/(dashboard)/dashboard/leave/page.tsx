@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { createClient as createAdmin } from '@supabase/supabase-js'
 import { Header } from '@/components/layout/Header'
 import { LeaveAdminDashboard } from '@/components/leave/LeaveAdminDashboard'
@@ -7,10 +8,9 @@ import type { LeaveRequest, LeaveBalance, Profile } from '@/types'
 
 export default async function LeavePage() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user, profile } = await getCurrentUser()
   if (!user) return null
 
-  const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
   const isAdmin = profile?.role === 'admin'
   const year = new Date().getFullYear()
 

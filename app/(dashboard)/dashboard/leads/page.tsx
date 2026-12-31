@@ -1,13 +1,14 @@
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { KanbanBoard } from '@/components/leads/KanbanBoard'
 import { Header } from '@/components/layout/Header'
 import type { Lead, ContactLog } from '@/types'
 
 export default async function LeadsPage() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user, profile } = await getCurrentUser()
 
-  const [{ data: leads }, { data: contactLogs }, { data: profile }] = await Promise.all([
+  const [{ data: leads }, { data: contactLogs }] = await Promise.all([
     supabase
       .from('leads')
       .select('*, assignee:profiles!leads_assigned_to_fkey(id, name, role)')
@@ -17,7 +18,6 @@ export default async function LeadsPage() {
       .from('contact_logs')
       .select('*')
       .order('contacted_at', { ascending: true }),
-    supabase.from('profiles').select('role').eq('id', user!.id).single(),
   ])
 
   return (

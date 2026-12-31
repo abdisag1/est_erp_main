@@ -1,21 +1,14 @@
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { ThemeProvider } from '@/components/ThemeProvider'
 import { NotificationProvider } from '@/components/notifications/NotificationContext'
 import { Toaster } from 'sonner'
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-
+  // Shared with the page through React cache(): one auth call per request.
+  const { user, profile } = await getCurrentUser()
   if (!user) redirect('/login')
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('name, role')
-    .eq('id', user.id)
-    .single()
 
   const userName = profile?.name ?? user.email ?? 'User'
   const userRole = profile?.role ?? 'sales_marketing'

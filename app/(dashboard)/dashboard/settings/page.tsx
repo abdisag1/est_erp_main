@@ -1,10 +1,11 @@
 import { createClient } from '@/lib/supabase/server'
+import { getCurrentUser } from '@/lib/auth'
 import { Header } from '@/components/layout/Header'
 import { SettingsPanel } from '@/components/settings/SettingsPanel'
 
 export default async function SettingsPage() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { user } = await getCurrentUser()
   if (!user) return null
 
   const { data: profile } = await supabase
