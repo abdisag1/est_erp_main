@@ -13,6 +13,7 @@ import {
   type PaymentRequest, type Vendor, type CostCenter, type ChartAccount,
   type DocumentKind, type PaymentMethod, type AccountClass, type SupplyType, type PaymentCategory,
 } from '@/types/finance'
+import { tripLength, type TripDetails } from '@/types/payroll'
 
 const CLASS_ORDER: AccountClass[] = ['expense', 'asset', 'liability', 'revenue', 'equity']
 const CLASS_LABELS: Record<AccountClass, string> = {
@@ -45,6 +46,24 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
   const [file, setFile] = useState<File | null>(null)
   const [docKind, setDocKind] = useState<DocumentKind>('proforma')
   const [submitting, setSubmitting] = useState(false)
+  // Per diem / accommodation: the trip, from which the amount is worked out.
+  const [trip, setTrip] = useState({ traveller: '', destination: '', from: '', to: '', rate: '' })
+  const isTrip = category === 'per_diem' || category === 'accommodation'
+  const length = tripLength(trip.from, trip.to)
+  const units = length ? (category === 'per_diem' ? length.days : Math.max(length.nights, 1)) : 0
+  function setTripField(k: keyof typeof trip, v: string) {
+    const next = { ...trip, [k]: v }
+    setTrip(next)
+    const len = tripLength(next.from, next.to)
+    const rate = Number(next.rate)
+    if (len && rate > 0) {
+      const n = category === 'per_diem' ? len.days : Math.max(len.nights, 1)
+      setAmount(String(Math.round(n * rate * 100) / 100))
+      if (!purpose.trim() || purpose.startsWith('Per diem') || purpose.startsWith('Accommodation')) {
+        setPurpose(`${category === 'per_diem' ? 'Per diem' : 'Accommodation'}: ${next.traveller || 'traveller'} to ${next.destination || '…'}, ${next.from} – ${next.to} (${n} ${category === 'per_diem' ? 'day' : 'night'}${n === 1 ? '' : 's'} × ${rate})`)
+      }
+    }
+  }
 
   const amountNum = Number(amount)
   const requiresCheck = useMemo(() => amountNum > 30000, [amountNum])
@@ -68,6 +87,7 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
     setAmount(''); setCategory('purchase'); setPurpose(''); setProjectId(''); setCostCenterId('')
     setCoaCode(''); setPaymentMethod(''); setVendorId(''); setFile(null); setDocKind('proforma')
     setSupplyType(''); setHasVat(false); setVatAmount('')
+    setTrip({ traveller: '', destination: '', from: '', to: '', rate: '' })
   }
 
   async function submit(e: React.FormEvent) {
@@ -75,6 +95,16 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
     if (!amountNum || amountNum <= 0) { toast.error('Enter a valid amount'); return }
     if (!purpose.trim()) { toast.error('Describe the purpose of this payment'); return }
     if (vatNum < 0 || vatNum >= amountNum) { toast.error('VAT must be less than the amount'); return }
+    if (category === 'payroll') { toast.error('Salaries are paid from the Payroll page: finalising a payroll raises its payment requests.'); return }
+    if (isTrip && (!trip.traveller.trim() || !trip.destination.trim() || !length)) {
+      toast.error('Enter the traveller, destination and the trip dates'); return
+    }
+    const details: TripDetails | null = isTrip && length ? {
+      traveller: trip.traveller.trim(), destination: trip.destination.trim(), from: trip.from, to: trip.to,
+      days: length.days, nights: length.nights,
+      per_diem_rate: category === 'per_diem' && Number(trip.rate) > 0 ? Number(trip.rate) : null,
+      accommodation_rate: category === 'accommodation' && Number(trip.rate) > 0 ? Number(trip.rate) : null,
+    } : null
     setSubmitting(true)
     try {
       const res = await fetch('/api/finance/payment-requests', {
@@ -92,6 +122,7 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
           is_project_related: !!projectId,
           supply_type: supplyType || null,
           vat_amount: vatNum,
+          details,
         }),
       })
       if (!res.ok) {
@@ -139,9 +170,33 @@ export function NewRequestModal({ open, onClose, onCreated, projects, vendors, c
           <p className="text-xs text-slate-500 mt-1">
             {category === 'purchase'
               ? 'Purchases are shared in the company Telegram group when paid (bank screenshot and supplier receipt).'
-              : 'Kept private: never posted to the Telegram group.'}
+              : category === 'payroll'
+                ? 'Salaries are not requested here: use the Payroll page, which raises the salary, income tax and pension payments.'
+                : 'Kept private: never posted to the Telegram group.'}
           </p>
         </div>
+        {isTrip && (
+          <div className="bg-slate-50 rounded-lg p-3 space-y-3">
+            <p className="text-xs font-semibold text-slate-600">Trip</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input label="Traveller *" value={trip.traveller} onChange={(e) => setTripField('traveller', e.target.value)} placeholder="Who is travelling" />
+              <Input label="Destination *" value={trip.destination} onChange={(e) => setTripField('destination', e.target.value)} placeholder="e.g. Adama" />
+              <Input label="From *" type="date" value={trip.from} onChange={(e) => setTripField('from', e.target.value)} />
+              <Input label="To *" type="date" value={trip.to} onChange={(e) => setTripField('to', e.target.value)} />
+              <Input label={category === 'per_diem' ? 'Rate per day (ETB)' : 'Rate per night (ETB)'} inputMode="decimal" value={trip.rate}
+                onChange={(e) => setTripField('rate', e.target.value)} />
+              <p className="text-xs text-slate-500 self-end pb-2">
+                {length
+                  ? `${length.days} day${length.days === 1 ? '' : 's'}, ${length.nights} night${length.nights === 1 ? '' : 's'}` +
+                    (Number(trip.rate) > 0 ? ` → ${units} × ${trip.rate} = ${formatMoney(units * Number(trip.rate))}` : '')
+                  : 'Pick the dates'}
+              </p>
+            </div>
+            {category === 'accommodation' && (
+              <p className="text-xs text-slate-500">For a hotel invoice, enter the invoice amount instead and attach the invoice.</p>
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <Input

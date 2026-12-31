@@ -224,6 +224,9 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
             {detail.bpv_number && <Meta label="BPV #" value={detail.bpv_number} />}
             {detail.bank_advice_ref && <Meta label="Bank advice" value={detail.bank_advice_ref} />}
             {detail.transaction_ref && <Meta label="Bank transfer ref" value={detail.transaction_ref} />}
+            {detail.details?.destination && (
+              <Meta label="Trip" value={`${detail.details.traveller ?? ''} → ${detail.details.destination} · ${detail.details.from} – ${detail.details.to} (${detail.details.days} days)`} />
+            )}
             {detail.bank_account_id && (
               <Meta label="Paid from" value={bankAccounts.find((b) => b.id === detail.bank_account_id)?.name ?? '—'} />
             )}

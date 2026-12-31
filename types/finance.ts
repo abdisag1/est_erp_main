@@ -147,6 +147,9 @@ export interface PaymentRequest {
   transaction_ref: string | null
   /** Bank / cash account it was paid from (migration 0011) */
   bank_account_id?: string | null
+  /** Trip details for per diem / accommodation (migration 0012) */
+  details?: { traveller?: string; destination?: string; from?: string; to?: string; days?: number; nights?: number } | null
+  payroll_run_id?: string | null
   receipt_status: ReceiptStatus
   created_at: string
   updated_at: string

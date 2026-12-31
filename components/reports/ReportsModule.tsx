@@ -155,6 +155,19 @@ export function ReportsModule({ initialPeriod, initial }: { initialPeriod: Perio
               foot={['Total', '', '', '', '', money(sumOf(report.whtReceived, 'received')), money(report.wht.credits)]} />
           </Section>
 
+          {/* Payroll taxes */}
+          {(report.payroll?.rows.length ?? 0) > 0 && (
+            <Section title="Payroll: income tax and pension to remit"
+              note="From the finalised payroll of each month. Pay the income tax to the tax office and the pension (7% + 11%) to the pension agency by the end of the following month."
+              onCsv={() => downloadCsv(`payroll-taxes_${fileTag}.csv`,
+                ['Month', 'Gross pay', 'Income tax', 'Pension employee 7%', 'Pension employer 11%', 'Pension total'],
+                report.payroll.rows.map((r) => [r.month, r.gross, r.tax, r.pension_employee, r.pension_employer, Math.round((r.pension_employee + r.pension_employer) * 100) / 100]))}>
+              <Table head={['Month', 'Gross pay', 'Income tax', 'Pension 7%', 'Pension 11%', 'Pension total']} empty="No finalised payroll."
+                rows={report.payroll.rows.map((r) => [r.month, money(r.gross), money(r.tax), money(r.pension_employee), money(r.pension_employer), money(r.pension_employee + r.pension_employer)])}
+                foot={['Total', money(sumOf(report.payroll.rows, 'gross')), money(report.payroll.tax), money(sumOf(report.payroll.rows, 'pension_employee')), money(sumOf(report.payroll.rows, 'pension_employer')), money(report.payroll.pension)]} />
+            </Section>
+          )}
+
           {/* Income summary */}
           <Section title="Income summary"
             note="Revenue by invoice date and spending by payment date, both before VAT. Not a full profit and loss: no depreciation, accruals or stock."
@@ -235,7 +248,7 @@ function Section({ title, note, onCsv, children }: { title: string; note?: strin
 
 function Table({ head, rows, foot, empty }: { head: string[]; rows: React.ReactNode[][]; foot: React.ReactNode[]; empty: string }) {
   if (!rows.length) return <p className="text-xs text-slate-400 py-2">{empty}</p>
-  const numeric = (i: number) => /^(Before VAT|VAT|Total|Base|Withheld|Received)$/.test(head[i] ?? '')
+  const numeric = (i: number) => /^(Before VAT|VAT|Total|Base|Withheld|Received|Gross pay|Income tax|Pension.*)$/.test(head[i] ?? '')
   return (
     <div className="overflow-x-auto -mx-4">
       <table className="w-full text-sm">

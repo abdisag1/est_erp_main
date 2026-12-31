@@ -20,6 +20,7 @@ Do the steps in order. Steps 1–3 are enough for a working app; 4 and 5 switch 
    10. `0009_purchase_category_routing.sql` — payment categories (only purchases go to Telegram) and finance manager approval over ETB 50,000
    11. `0010_sales_collections.sql` — customers, sales invoices, collections (with withholding certificates) and the Cooperative Bank of Oromia account
    12. `0011_bank_balances.sql` — which account each payment went through, opening balances and monthly statement balances (Bank & cash page)
+   13. `0012_payroll_per_diem.sql` — employees, monthly payroll (income tax, pension, payslips) and trip details for per diem / accommodation
 
    (With the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.)
 3. **Authentication → URL Configuration**: set *Site URL* to the production URL (e.g. `https://est-erp-main.vercel.app`) and add `https://*.vercel.app/**` and `http://localhost:3000/**` to *Redirect URLs*.

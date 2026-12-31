@@ -94,6 +94,21 @@ export interface TaxReport {
     net: number
     cashIn: number; cashOut: number
   }
+  /** Finalised payrolls for the months in the period: income tax and pension to remit */
+  payroll: {
+    rows: PayrollTaxRow[]
+    tax: number
+    pension: number
+  }
+}
+
+export interface PayrollTaxRow {
+  month: string
+  employees: number | null
+  gross: number
+  tax: number
+  pension_employee: number
+  pension_employer: number
 }
 
 // ── Raw rows as selected ────────────────────────────────────────────────────
@@ -109,6 +124,9 @@ export interface RawData {
   collections: { received_date: string; reference: string | null; amount: number; wht_amount: number
     wht_certificate_number: string | null; customer: { name: string; tin: string | null } | null }[]
   accounts: { code: string; name: string }[]
+  /** Finalised payroll runs whose month is in the period (optional: migration 0012) */
+  payroll?: { year: number; month: number; total_gross: number; total_tax: number
+    total_pension_employee: number; total_pension_employer: number }[]
 }
 
 /** Pure: turn the raw rows into the report. Exported for tests. */
@@ -201,6 +219,16 @@ export function summarise(period: Period, raw: RawData): TaxReport {
       cashIn: sum(raw.collections, (c) => c.amount),
       cashOut: round2(sum(paid, (p) => p.net) + declared),
     },
+    payroll: (() => {
+      const rows: PayrollTaxRow[] = (raw.payroll ?? [])
+        .slice().sort((a, b) => a.year - b.year || a.month - b.month)
+        .map((r) => ({
+          month: `${r.year}-${String(r.month).padStart(2, '0')}`, employees: null,
+          gross: Number(r.total_gross), tax: Number(r.total_tax),
+          pension_employee: Number(r.total_pension_employee), pension_employer: Number(r.total_pension_employer),
+        }))
+      return { rows, tax: sum(rows, (r) => r.tax), pension: sum(rows, (r) => r.pension_employee + r.pension_employer) }
+    })(),
   }
 }
 
@@ -227,7 +255,17 @@ export async function buildTaxReport(admin: SupabaseClient, period: Period): Pro
     admin.from('chart_of_accounts').select('code, name'),
   ])
   for (const r of [inv, rec, pay, dec, col, acc]) if (r.error) throw new Error(r.error.message)
+  // Payroll is dated by its month; empty before migration 0012.
+  const runs = await admin.from('payroll_runs')
+    .select('year, month, total_gross, total_tax, total_pension_employee, total_pension_employer')
+    .eq('status', 'finalized')
+    .gte('year', Number(period.from.slice(0, 4))).lte('year', Number(period.to.slice(0, 4)))
+  const inPeriod = (r: { year: number; month: number }) => {
+    const ym = `${r.year}-${String(r.month).padStart(2, '0')}`
+    return ym >= period.from.slice(0, 7) && ym <= period.to.slice(0, 7)
+  }
   return summarise(period, {
+    payroll: runs.error ? [] : (runs.data ?? []).filter(inPeriod) as RawData['payroll'],
     invoices: (inv.data ?? []) as unknown as RawData['invoices'],
     receipts: (rec.data ?? []) as unknown as RawData['receipts'],
     payments: (pay.data ?? []) as unknown as RawData['payments'],

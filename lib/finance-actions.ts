@@ -56,7 +56,7 @@ export function formatETB(amount: number, currency = 'ETB'): string {
 }
 
 // ── Audit + notifications ───────────────────────────────────────────────────
-async function logEvent(
+export async function logEvent(
   admin: SupabaseClient,
   requestId: string,
   actorId: string | null,
@@ -245,6 +245,10 @@ export interface CreatePaymentRequestInput {
   supplyType?: 'goods' | 'service' | null
   /** VAT included in `amount` (0 when the supplier is not VAT-registered) */
   vatAmount?: number | null
+  /** Trip details for per diem / accommodation (migration 0012) */
+  details?: Record<string, unknown> | null
+  /** The payroll run that raised it (migration 0012) */
+  payrollRunId?: string | null
 }
 
 export async function createPaymentRequest(
@@ -271,6 +275,9 @@ export async function createPaymentRequest(
       category: input.category || 'purchase',
       supply_type: input.supplyType ?? null,
       vat_amount: input.vatAmount && input.vatAmount > 0 ? input.vatAmount : 0,
+      // Only sent when set, so requests still work before migration 0012.
+      ...(input.details ? { details: input.details } : {}),
+      ...(input.payrollRunId ? { payroll_run_id: input.payrollRunId } : {}),
       // reference / requires_check / current_approver_role set by DB trigger;
       // amount_before_vat / wht_amount / net_payable by the tax trigger
     })
