@@ -28,6 +28,7 @@ export default async function FinancePage() {
     { data: costCenters },
     { data: accounts },
     { data: people },
+    { data: banks },
   ] = await Promise.all([
     supabase.from('payment_requests').select(LIST_SELECT).order('created_at', { ascending: false }).limit(1000),
     supabase.from('projects').select('id, name, lead_id').eq('status', 'active').order('name'),
@@ -35,6 +36,8 @@ export default async function FinancePage() {
     supabase.from('cost_centers').select('*').order('code'),
     supabase.from('chart_of_accounts').select('*').order('code'),
     supabase.from('profiles').select('id, name').eq('status', 'active').order('name'),
+    // Empty until migration 0011 has run.
+    supabase.from('bank_accounts').select('id, name, kind').eq('is_active', true).order('name'),
   ])
 
   return (
@@ -51,6 +54,7 @@ export default async function FinancePage() {
         vendors={(vendors as Vendor[]) ?? []}
         costCenters={(costCenters as CostCenter[]) ?? []}
         accounts={(accounts as ChartAccount[]) ?? []}
+        bankAccounts={(banks as { id: string; name: string; kind: string }[]) ?? []}
       />
     </div>
   )

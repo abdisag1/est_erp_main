@@ -84,6 +84,7 @@ export async function PATCH(request: NextRequest, ctx: RouteContext<'/api/financ
     paymentMethod: body?.payment_method ?? null,
     whtReceiptNumber: body?.wht_receipt_number?.trim() || null,
     transactionRef: body?.transaction_ref?.trim() || null,
+    bankAccountId: body?.bank_account_id || null,
   })
 
   if (!result.ok) {

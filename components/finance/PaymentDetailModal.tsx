@@ -29,11 +29,13 @@ interface Props {
   projects: { id: string; name: string }[]
   onClose: () => void
   onUpdated: (pr: PaymentRequest) => void
+  /** Active bank / cash accounts, for "Paid from" */
+  bankAccounts?: { id: string; name: string; kind: string }[]
 }
 
 type Mode = null | 'reject' | 'clarify' | 'pay' | 'reply'
 
-export function PaymentDetailModal({ requestId, currentUser, projects, onClose, onUpdated }: Props) {
+export function PaymentDetailModal({ requestId, currentUser, projects, onClose, onUpdated, bankAccounts = [] }: Props) {
   const [detail, setDetail] = useState<PaymentRequest | null>(null)
   const [busy, setBusy] = useState(false)
   const [mode, setMode] = useState<Mode>(null)
@@ -45,6 +47,7 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
   const [payMethod, setPayMethod] = useState<PaymentMethod | ''>('')
   const [whtReceipt, setWhtReceipt] = useState('')
   const [txRef, setTxRef] = useState('')
+  const [payBank, setPayBank] = useState('')
   const [declareOpen, setDeclareOpen] = useState(false)
 
   // Document upload
@@ -138,10 +141,17 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
     if (!reason.trim()) { toast.error('Write your answer'); return }
     runAction('reply', { reason })
   }
+  // A bank transfer or cheque must name the account, unless there is only one bank.
+  const banksOnly = bankAccounts.filter((b) => b.kind !== 'cash')
+  const payVia = payMethod || detail?.payment_method || (txRef.trim() ? 'bank_transfer' : null)
+  const bankRequired = banksOnly.length > 1 && (payVia === 'bank_transfer' || payVia === 'check')
+
   function confirmPay() {
     if (detail?.requires_check && !bpv.trim()) { toast.error('A BPV / check number is required'); return }
     if (wht > 0 && !whtReceipt.trim()) { toast.error('Enter the withholding receipt number'); return }
+    if (bankRequired && !payBank) { toast.error('Choose the bank account it was paid from'); return }
     runAction('pay', {
+      bank_account_id: payBank || null,
       bpv_number: bpv || null, bank_advice_ref: bankAdvice || null, payment_method: payMethod || null,
       wht_receipt_number: whtReceipt || null, transaction_ref: txRef || null,
     })
@@ -214,6 +224,9 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
             {detail.bpv_number && <Meta label="BPV #" value={detail.bpv_number} />}
             {detail.bank_advice_ref && <Meta label="Bank advice" value={detail.bank_advice_ref} />}
             {detail.transaction_ref && <Meta label="Bank transfer ref" value={detail.transaction_ref} />}
+            {detail.bank_account_id && (
+              <Meta label="Paid from" value={bankAccounts.find((b) => b.id === detail.bank_account_id)?.name ?? '—'} />
+            )}
           </div>
 
           {/* Tax */}
@@ -346,6 +359,12 @@ export function PaymentDetailModal({ requestId, currentUser, projects, onClose, 
                 <option value="">— Keep as is —</option>
                 {Object.entries(PAYMENT_METHOD_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </Select>
+              {bankAccounts.length > 0 && (
+                <Select label={`Paid from${bankRequired ? ' *' : ''}`} value={payBank} onChange={(e) => setPayBank(e.target.value)}>
+                  <option value="">{banksOnly.length === 1 ? `— ${banksOnly[0].name} (only bank) —` : '— Choose —'}</option>
+                  {bankAccounts.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </Select>
+              )}
               <div className="flex justify-end gap-2">
                 <Button size="sm" variant="outline" onClick={() => setMode(null)}>Cancel</Button>
                 <Button size="sm" onClick={confirmPay} disabled={busy}>Confirm payment</Button>

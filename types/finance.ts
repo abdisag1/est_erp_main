@@ -145,6 +145,8 @@ export interface PaymentRequest {
   net_payable: number | null
   wht_receipt_number: string | null
   transaction_ref: string | null
+  /** Bank / cash account it was paid from (migration 0011) */
+  bank_account_id?: string | null
   receipt_status: ReceiptStatus
   created_at: string
   updated_at: string

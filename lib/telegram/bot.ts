@@ -17,7 +17,7 @@ import {
   type StorageAdapter,
 } from 'grammy'
 import { createClient as createAdmin, type SupabaseClient } from '@supabase/supabase-js'
-import { createPaymentRequest, performAction, attachDocument, formatETB } from '@/lib/finance-actions'
+import { createPaymentRequest, performAction, attachDocument, formatETB, BANK_REQUIRED } from '@/lib/finance-actions'
 import { addSupplierReceipt, createDeclaration, actOnDeclaration, type DeclarationAction } from '@/lib/finance-declarations'
 import { parseAmount, parseReceiptDate, parseTin, standardVat, addisToday, receiptLine, amountMismatch } from '@/lib/telegram/receipt'
 import { PAYMENT_BUCKET, ensurePaymentBucket } from '@/lib/finance-storage'
@@ -56,8 +56,10 @@ interface AwaitingReply {
 interface SettleFlow {
   requestId: string
   reference: string
-  step: 'proof' | 'ftref' | 'bpv' | 'wht'
+  step: 'proof' | 'ftref' | 'bpv' | 'wht' | 'bank'
   hasProof: boolean
+  /** Account it was paid from (asked only when there is more than one bank) */
+  bankAccountId?: string
   transactionRef?: string | null
   bpv?: string
   wht?: string
@@ -404,6 +406,7 @@ async function buildBot(): Promise<Bot<BotContext>> {
         return
       }
       if (st.step === 'ftref') { st.transactionRef = null; await settleNext(ctx); return }
+      if (st.step === 'bank') { await ctx.reply('Choose the account it was paid from on the buttons above, or /cancel.'); return }
       await ctx.reply(st.step === 'bpv' ? 'The BPV / cheque number is required for payments over 30,000 ETB.' : 'The withholding receipt number is required.')
       return
     }
@@ -458,6 +461,16 @@ async function buildBot(): Promise<Bot<BotContext>> {
       pay.step = 'document'
       await ctx.answerCallbackQuery()
       await ctx.reply('Send a photo or file of the proforma / receipt, or /skip to submit without one.')
+      return
+    }
+
+    // Account chosen while marking a payment paid
+    if (data.startsWith('paybank:')) {
+      const st = ctx.session.settle
+      if (!st || st.step !== 'bank') { await ctx.answerCallbackQuery(); return }
+      st.bankAccountId = data.slice('paybank:'.length)
+      await ctx.answerCallbackQuery()
+      await settleNext(ctx)
       return
     }
 
@@ -533,6 +546,10 @@ async function buildBot(): Promise<Bot<BotContext>> {
       const text = ctx.message.text.trim()
       if (st.step === 'proof') {
         await ctx.reply('First send the bank screenshot as a photo or file (or /skip if it is already attached).')
+        return
+      }
+      if (st.step === 'bank') {
+        await ctx.reply('Tap the account it was paid from on the buttons above, or /cancel.')
         return
       }
       if (st.step === 'ftref') st.transactionRef = text
@@ -1394,7 +1411,19 @@ async function settleNext(ctx: BotContext) {
     bpvNumber: st.bpv ?? null,
     whtReceiptNumber: st.wht ?? null,
     paymentMethod: st.transactionRef && !st.hadMethod ? 'bank_transfer' : null,
+    bankAccountId: st.bankAccountId ?? null,
   })
+
+  // Several bank accounts and none chosen yet: ask which one, then settle.
+  if (!result.ok && result.error === BANK_REQUIRED && !st.bankAccountId) {
+    const { data: banks } = await admin().from('bank_accounts').select('id, name')
+      .eq('is_active', true).neq('kind', 'cash').order('name')
+    st.step = 'bank'
+    await ctx.reply('Paid from which account?', {
+      reply_markup: { inline_keyboard: (banks ?? []).map((b) => [{ text: b.name, callback_data: `paybank:${b.id}` }]) },
+    })
+    return
+  }
   ctx.session.settle = undefined
 
   if (!result.ok) {

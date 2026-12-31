@@ -336,6 +336,8 @@ export interface PerformActionInput {
   paymentMethod?: PaymentMethod | null
   whtReceiptNumber?: string | null
   transactionRef?: string | null
+  /** Account it was paid from; required for bank transfers and cheques when there is more than one bank */
+  bankAccountId?: string | null
 }
 
 export interface ActionResult {
@@ -426,6 +428,36 @@ function checkGuards(pr: PaymentRequest, input: PerformActionInput): ActionResul
   }
 }
 
+export const BANK_REQUIRED = 'Choose the bank account it was paid from.'
+
+/**
+ * Which account a payment leaves from. A bank transfer or cheque must name
+ * one; with a single active bank account it is filled in automatically.
+ * Telebirr, petty cash and "other" may name one but need not.
+ */
+export async function resolvePayingAccount(
+  admin: SupabaseClient,
+  pr: Pick<PaymentRequest, 'payment_method' | 'transaction_ref' | 'bank_account_id'>,
+  input: Pick<PerformActionInput, 'paymentMethod' | 'transactionRef' | 'bankAccountId'>,
+): Promise<{ ok: true; id: string | null } | { ok: false; error: string }> {
+  const chosen = input.bankAccountId || pr.bank_account_id || null
+  const { data: accounts, error } = await admin.from('bank_accounts').select('id, kind').eq('is_active', true)
+  if (error) return { ok: true, id: chosen } // bank accounts not set up yet (before migrations 0010/0011)
+  if (chosen) {
+    return accounts?.some((a) => a.id === chosen)
+      ? { ok: true, id: chosen }
+      : { ok: false, error: 'That bank account is not active.' }
+  }
+  const method = input.paymentMethod || pr.payment_method
+  const viaBank = method === 'bank_transfer' || method === 'check' ||
+    (!method && !!(input.transactionRef?.trim() || pr.transaction_ref))
+  if (!viaBank) return { ok: true, id: null }
+  const banks = (accounts ?? []).filter((a) => a.kind !== 'cash')
+  if (banks.length === 1) return { ok: true, id: banks[0].id }
+  if (banks.length === 0) return { ok: true, id: null }
+  return { ok: false, error: BANK_REQUIRED }
+}
+
 export async function performAction(input: PerformActionInput): Promise<ActionResult> {
   const admin = financeAdminClient()
   const { data: existing, error: fErr } = await admin
@@ -438,6 +470,13 @@ export async function performAction(input: PerformActionInput): Promise<ActionRe
 
   const guard = checkGuards(pr, input)
   if (guard) return guard
+
+  let bankAccountId: string | null = null
+  if (input.action === 'pay') {
+    const bank = await resolvePayingAccount(admin, pr, input)
+    if (!bank.ok) return fail(400, bank.error)
+    bankAccountId = bank.id
+  }
 
   const now = new Date().toISOString()
   let patch: Record<string, unknown> = {}
@@ -465,6 +504,8 @@ export async function performAction(input: PerformActionInput): Promise<ActionRe
         payment_method: input.paymentMethod || pr.payment_method,
         wht_receipt_number: input.whtReceiptNumber?.trim() || pr.wht_receipt_number,
         transaction_ref: input.transactionRef?.trim() || pr.transaction_ref,
+        // Only written when known, so this still works before migration 0011.
+        ...(bankAccountId ? { bank_account_id: bankAccountId } : {}),
       }
       note = note || `Settled${patch.bpv_number ? ` · BPV ${patch.bpv_number}` : ''}`
       break

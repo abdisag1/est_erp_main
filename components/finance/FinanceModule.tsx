@@ -23,12 +23,13 @@ interface Props {
   vendors: Vendor[]
   costCenters: CostCenter[]
   accounts: ChartAccount[]
+  bankAccounts?: { id: string; name: string; kind: string }[]
 }
 
 type TabKey = 'approval' | 'all' | 'mine' | 'declarations' | 'costs'
 const OPEN_STATUSES: PaymentStatus[] = ['submitted', 'clarification', 'approved', 'processing']
 
-export function FinanceModule({ currentUser, initialRequests, projects, people, vendors, costCenters, accounts }: Props) {
+export function FinanceModule({ currentUser, initialRequests, projects, people, vendors, costCenters, accounts, bankAccounts = [] }: Props) {
   const [requests, setRequests] = useState<PaymentRequest[]>(initialRequests)
   const [newOpen, setNewOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -198,6 +199,7 @@ export function FinanceModule({ currentUser, initialRequests, projects, people, 
       />
 
       <PaymentDetailModal
+        bankAccounts={bankAccounts}
         requestId={selectedId}
         currentUser={currentUser}
         projects={projects}
