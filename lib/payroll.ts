@@ -5,9 +5,8 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { financeAdminClient, createPaymentRequest, logEvent } from '@/lib/finance-actions'
-import { monthPeriod } from '@/lib/finance-reports'
 import {
-  computePayslip, payrollTotals, runLabel, DEFAULT_PAYROLL_SETTINGS,
+  computePayslip, payrollTotals, runLabel, ethMonthPeriod, DEFAULT_PAYROLL_SETTINGS,
   type PayrollSettings, type PayrollLine, type PayrollRun, type Employee, type TaxBracket,
 } from '@/types/payroll'
 
@@ -30,9 +29,11 @@ function amount(v: unknown): number | undefined | 'bad' {
 }
 
 export async function loadPayrollSettings(db: SupabaseClient): Promise<PayrollSettings> {
-  const { data } = await db.from('payroll_settings').select('employee_pension_rate, employer_pension_rate, tax_brackets, days_basis').maybeSingle()
+  // select('*') so it still works before migration 0013 adds deduct_employer_pension.
+  const { data } = await db.from('payroll_settings').select('*').maybeSingle()
   if (!data) return DEFAULT_PAYROLL_SETTINGS
   return {
+    deduct_employer_pension: data.deduct_employer_pension ?? DEFAULT_PAYROLL_SETTINGS.deduct_employer_pension,
     employee_pension_rate: Number(data.employee_pension_rate),
     employer_pension_rate: Number(data.employer_pension_rate),
     days_basis: Number(data.days_basis),
@@ -81,9 +82,9 @@ export async function saveEmployee(body: Record<string, unknown>, userId: string
 }
 
 // ── Runs ────────────────────────────────────────────────────────────────────
-/** Calendar days an employee was employed in the month, capped at the basis. */
+/** Days an employee was employed in the (Ethiopian) month, capped at the basis. */
 export function daysEmployed(e: Pick<Employee, 'start_date' | 'end_date'>, year: number, month: number, basis: number): number {
-  const { from, to } = monthPeriod(year, month)
+  const { from, to } = ethMonthPeriod(year, month)
   const start = e.start_date && e.start_date > from ? e.start_date : from
   const end = e.end_date && e.end_date < to ? e.end_date : to
   if (end < start) return 0
@@ -109,7 +110,7 @@ function lineFor(e: Employee, year: number, month: number, s: PayrollSettings) {
 }
 
 async function employeesFor(db: SupabaseClient, year: number, month: number) {
-  const { from, to } = monthPeriod(year, month)
+  const { from, to } = ethMonthPeriod(year, month)
   const { data, error } = await db.from('employees').select('*').eq('is_active', true).order('full_name')
   if (error) return { error }
   const list = (data as Employee[]).filter((e) => (!e.start_date || e.start_date <= to) && (!e.end_date || e.end_date >= from))
@@ -130,7 +131,8 @@ async function refreshTotals(db: SupabaseClient, runId: string) {
 
 export async function createRun(body: Record<string, unknown>, userId: string): Promise<Result<PayrollRun>> {
   const year = Number(body.year), month = Number(body.month)
-  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 || year < 2000) return fail(400, 'Choose the month.')
+  // Ethiopian year and month (Meskerem = 1 … Nehase = 12)
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 || year < 2000 || year > 2100) return fail(400, 'Choose the Ethiopian month.')
   const db = financeAdminClient()
   const s = await loadPayrollSettings(db)
   const emp = await employeesFor(db, year, month)
@@ -247,7 +249,7 @@ export async function finalizeRun(runId: string, userId: string): Promise<Result
     const tax = await raise(t.total_tax, `Payroll ${label} – employment income tax (pay to the tax office by the end of the next month)`, '600001001',
       { payroll: label, part: 'income_tax' })
     const pension = await raise(r2(t.total_pension_employee + t.total_pension_employer),
-      `Payroll ${label} – pension: ${fmt(t.total_pension_employee)} employee 7% + ${fmt(t.total_pension_employer)} employer 11% (pay to the pension agency)`,
+      `Payroll ${label} – pension: ${fmt(t.total_pension_employee)} (7%) + ${fmt(t.total_pension_employer)} (11%) (pay to the pension agency)`,
       '600002001', { payroll: label, part: 'pension', employee: t.total_pension_employee, employer: t.total_pension_employer })
     const { data, error } = await db.from('payroll_runs').update({
       status: 'finalized', finalized_by: userId, finalized_at: new Date().toISOString(),

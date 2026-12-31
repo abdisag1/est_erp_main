@@ -38,8 +38,8 @@ async function send(url: string, method: string, body?: unknown) {
 const money = (n: number) => formatMoney(Number(n)).replace(' ETB', '')
 const EDITABLE = [
   { key: 'days_worked', label: 'Days' },
-  { key: 'taxable_allowance', label: 'Taxable allow.' },
-  { key: 'non_taxable_allowance', label: 'Tax-free allow.' },
+  { key: 'non_taxable_allowance', label: 'Transport' },
+  { key: 'taxable_allowance', label: 'House & other' },
   { key: 'overtime', label: 'Overtime' },
   { key: 'other_taxable', label: 'Other taxable' },
   { key: 'advance_deduction', label: 'Advance' },
@@ -111,10 +111,12 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
           lines.filter((l) => Number(l.net_pay) > 0).map((l) => [l.full_name, l.bank_name, l.bank_account, l.net_pay]))}>
           <Download className="w-3.5 h-3.5 mr-1" /> Bank transfer list
         </Button>
-        <a href={`/payroll-print/${run.id}`} target="_blank" rel="noreferrer"
-          className="inline-flex items-center px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700">
-          <Printer className="w-3.5 h-3.5 mr-1" /> Payslips
-        </a>
+        {[['sheet', 'Payroll sheet (tax)'], ['bank', 'Bank sheet'], ['', 'Payslips']].map(([doc, label]) => (
+          <a key={label} href={`/payroll-print/${run.id}${doc ? `?doc=${doc}` : ''}`} target="_blank" rel="noreferrer"
+            className="inline-flex items-center px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700">
+            <Printer className="w-3.5 h-3.5 mr-1" /> {label}
+          </a>
+        ))}
         {draft && <Button size="sm" onClick={() => act('finalize')} disabled={busy || !lines.length}><CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Finalise</Button>}
         {run.status !== 'void' && <Button size="sm" variant="ghost" onClick={() => act('void')} disabled={busy}><Ban className="w-3.5 h-3.5 mr-1" /> Void</Button>}
       </div>
@@ -125,7 +127,8 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
         <Tile label="Pension" value={totals.total_pension_employee + totals.total_pension_employer}
           hint={`${money(totals.total_pension_employee)} (7%) + ${money(totals.total_pension_employer)} (11%)`} />
         <Tile label="Net pay" value={totals.total_net} hint={`${lines.length} employees`} strong />
-        <Tile label="Cost to the company" value={totals.total_gross + totals.total_pension_employer} hint="Gross + employer pension" />
+        <Tile label="Cost to the company" value={totals.total_gross + (settings.deduct_employer_pension ? 0 : totals.total_pension_employer)}
+          hint={settings.deduct_employer_pension ? 'Gross (both pension shares come out of pay)' : 'Gross + employer pension'} />
       </div>
 
       {noBank.length > 0 && (
@@ -163,6 +166,7 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
                 <th className="px-3 py-2 font-medium text-right">Gross</th>
                 <th className="px-3 py-2 font-medium text-right">Tax</th>
                 <th className="px-3 py-2 font-medium text-right">Pension 7%</th>
+                <th className="px-3 py-2 font-medium text-right">Pension 11%</th>
                 <th className="px-3 py-2 font-medium text-right">Net pay</th>
                 {draft && <th />}
               </tr>
@@ -193,6 +197,7 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
                   <td className="px-3 py-1.5 text-right tabular-nums">{money(l.gross)}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{money(l.income_tax)}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{money(l.pension_employee)}</td>
+                  <td className="px-3 py-1.5 text-right tabular-nums">{money(l.pension_employer)}</td>
                   <td className={cn('px-3 py-1.5 text-right tabular-nums font-semibold', Number(l.net_pay) < 0 && 'text-red-600')}>{money(l.net_pay)}</td>
                   {draft && (
                     <td className="px-1"><button onClick={() => remove(l)} className="p-1.5 text-slate-300 hover:text-red-600" title="Remove from this payroll"><Trash2 className="w-4 h-4" /></button></td>
@@ -207,6 +212,7 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
                 <td className="px-3 py-2 text-right tabular-nums">{money(totals.total_gross)}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{money(totals.total_tax)}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{money(totals.total_pension_employee)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{money(totals.total_pension_employer)}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{money(totals.total_net)}</td>
                 {draft && <td />}
               </tr>
@@ -217,7 +223,8 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
       <p className="text-xs text-slate-500">
         Basic is prorated by days worked ÷ {settings.days_basis}. Income tax uses the monthly brackets in the payroll settings
         (top rate {Math.round((settings.tax_brackets.at(-1)?.rate ?? 0) * 100)}% above {money(settings.tax_brackets.at(-2)?.upto ?? 0)});
-        pension is {settings.employee_pension_rate * 100}% employee + {settings.employer_pension_rate * 100}% employer on the basic earned.
+        pension is {settings.employee_pension_rate * 100}% + {settings.employer_pension_rate * 100}% on the basic earned
+        {settings.deduct_employer_pension ? ', and both shares are deducted from net pay (company practice).' : '; the 11% is paid by the company.'}
       </p>
     </div>
   )

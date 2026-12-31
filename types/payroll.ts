@@ -7,12 +7,15 @@ export interface PayrollSettings {
   employer_pension_rate: number
   tax_brackets: TaxBracket[]
   days_basis: number
+  /** Company practice: the 11% employer share is also deducted from the employee's pay (migration 0013) */
+  deduct_employer_pension: boolean
 }
 
 export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = {
   employee_pension_rate: 0.07,
   employer_pension_rate: 0.11,
   days_basis: 30,
+  deduct_employer_pension: true,
   tax_brackets: [
     { upto: 2000, rate: 0, deduct: 0 },
     { upto: 4000, rate: 0.15, deduct: 300 },
@@ -123,7 +126,8 @@ export function computePayslip(i: PayrollInputs, s: PayrollSettings): PayrollRes
   const income_tax = incomeTax(taxable_income, s.tax_brackets)
   const pension_employee = i.pension_applies ? r2(basic_earned * s.employee_pension_rate) : 0
   const pension_employer = i.pension_applies ? r2(basic_earned * s.employer_pension_rate) : 0
-  const net_pay = r2(gross - income_tax - pension_employee - Number(i.advance_deduction) - Number(i.other_deduction))
+  const pensionOut = pension_employee + (s.deduct_employer_pension ? pension_employer : 0)
+  const net_pay = r2(gross - income_tax - pensionOut - Number(i.advance_deduction) - Number(i.other_deduction))
   return { basic_earned, gross, taxable_income, income_tax, pension_employee, pension_employer, net_pay }
 }
 
@@ -148,8 +152,37 @@ export function payrollTotals(lines: (PayrollResult & { advance_deduction: numbe
   }
 }
 
-export const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
-export const runLabel = (r: { year: number; month: number }) => `${MONTH_NAMES[r.month - 1]} ${r.year}`
+// ── Ethiopian calendar (payroll months are Ethiopian: Meskerem … Nehase) ────
+export const ETH_MONTHS = ['Meskerem', 'Tikimt', 'Hidar', 'Tahsas', 'Tir', 'Yekatit', 'Megabit', 'Miyazia', 'Ginbot', 'Sene', 'Hamle', 'Nehase', 'Pagume']
+const ETH_EPOCH = 1723856
+const UNIX_EPOCH_JDN = 2440588
+
+/** Ethiopian date → Gregorian 'YYYY-MM-DD'. */
+export function ethToGreg(y: number, m: number, d: number): string {
+  const jdn = ETH_EPOCH + 365 + 365 * (y - 1) + Math.floor(y / 4) + 30 * m + d - 31
+  return new Date((jdn - UNIX_EPOCH_JDN) * 86_400_000).toISOString().slice(0, 10)
+}
+
+/** Gregorian 'YYYY-MM-DD' → Ethiopian date. */
+export function gregToEth(iso: string): { year: number; month: number; day: number } {
+  const jdn = Math.round(Date.parse(`${iso}T00:00:00Z`) / 86_400_000) + UNIX_EPOCH_JDN
+  const r = (jdn - ETH_EPOCH) % 1461
+  const n = (r % 365) + 365 * Math.floor(r / 1460)
+  const year = 4 * Math.floor((jdn - ETH_EPOCH) / 1461) + Math.floor(r / 365) - Math.floor(r / 1460)
+  return { year, month: Math.floor(n / 30) + 1, day: (n % 30) + 1 }
+}
+
+/** Gregorian first and last day of an Ethiopian month (30 days; Pagume 5 or 6). */
+export function ethMonthPeriod(year: number, month: number): { from: string; to: string } {
+  const last = month < 13 ? 30 : (year % 4 === 3 ? 6 : 5)
+  return { from: ethToGreg(year, month, 1), to: ethToGreg(year, month, last) }
+}
+
+/** "Hidar 2019 E.C." */
+export const runLabel = (r: { year: number; month: number }) => `${ETH_MONTHS[r.month - 1]} ${r.year} E.C.`
+/** "Hidar 1/2019 – Hidar 30/2019 E.C." */
+export const runPeriodLabel = (r: { year: number; month: number }) =>
+  `${ETH_MONTHS[r.month - 1]} 1/${r.year} – ${ETH_MONTHS[r.month - 1]} 30/${r.year} E.C.`
 
 /** Trip details stored on per diem / accommodation requests. */
 export interface TripDetails {

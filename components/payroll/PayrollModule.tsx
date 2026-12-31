@@ -10,7 +10,7 @@ import { Modal } from '@/components/ui/modal'
 import { Button } from '@/components/ui/button'
 import { Input, Select, Textarea } from '@/components/ui/input'
 import { formatMoney } from '@/components/finance/shared'
-import { runLabel, type Employee, type PayrollRun } from '@/types/payroll'
+import { runLabel, gregToEth, ETH_MONTHS, type Employee, type PayrollRun } from '@/types/payroll'
 
 export const RUN_STATUS: Record<string, { label: string; cls: string }> = {
   draft: { label: 'Draft', cls: 'bg-amber-50 text-amber-700' },
@@ -35,9 +35,10 @@ export function PayrollModule({ setupError, initialRuns, initialEmployees, peopl
   const [tab, setTab] = useState<'runs' | 'employees'>(initialEmployees.length ? 'runs' : 'employees')
   const [employees, setEmployees] = useState(initialEmployees)
   const [editing, setEditing] = useState<Employee | 'new' | null>(null)
+  // Payroll months are Ethiopian; start on the current one (Addis time).
   const [newMonth, setNewMonth] = useState(() => {
-    const d = new Date(Date.now() + 3 * 3600_000)
-    return d.toISOString().slice(0, 7)
+    const e = gregToEth(new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10))
+    return { year: e.year, month: Math.min(e.month, 12) }
   })
   const [busy, setBusy] = useState(false)
   const [showInactive, setShowInactive] = useState(false)
@@ -47,8 +48,7 @@ export function PayrollModule({ setupError, initialRuns, initialEmployees, peopl
   }
 
   async function startRun() {
-    const [y, m] = newMonth.split('-').map(Number)
-    if (!y || !m) return
+    const { year: y, month: m } = newMonth
     setBusy(true)
     try {
       const run = await send('/api/payroll/runs', 'POST', { year: y, month: m })
@@ -74,7 +74,11 @@ export function PayrollModule({ setupError, initialRuns, initialEmployees, peopl
       {tab === 'runs' ? (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-end gap-3">
-            <Input label="Month" type="month" value={newMonth} onChange={(e) => setNewMonth(e.target.value)} />
+            <Select label="Month (E.C.)" value={newMonth.month} onChange={(e) => setNewMonth((x) => ({ ...x, month: Number(e.target.value) }))}>
+              {ETH_MONTHS.slice(0, 12).map((n, i) => <option key={n} value={i + 1}>{n}</option>)}
+            </Select>
+            <Input label="Year (E.C.)" type="number" className="w-24" value={newMonth.year}
+              onChange={(e) => setNewMonth((x) => ({ ...x, year: Number(e.target.value) }))} />
             <Button onClick={startRun} disabled={busy || !active.length}><Plus className="w-4 h-4 mr-1" /> Start payroll</Button>
             <p className="text-xs text-slate-500 basis-full">
               {active.length
@@ -138,7 +142,8 @@ export function PayrollModule({ setupError, initialRuns, initialEmployees, peopl
                       <th className="px-4 py-2 font-medium">Name</th>
                       <th className="px-4 py-2 font-medium">Position</th>
                       <th className="px-4 py-2 font-medium text-right">Basic salary</th>
-                      <th className="px-4 py-2 font-medium text-right">Allowances</th>
+                      <th className="px-4 py-2 font-medium text-right">Transport</th>
+                      <th className="px-4 py-2 font-medium text-right">House & other</th>
                       <th className="px-4 py-2 font-medium">Pension</th>
                       <th className="px-4 py-2 font-medium">Bank account</th>
                       <th />
@@ -150,7 +155,8 @@ export function PayrollModule({ setupError, initialRuns, initialEmployees, peopl
                         <td className="px-4 py-2 font-medium">{e.full_name}{!e.is_active && ' (inactive)'}</td>
                         <td className="px-4 py-2">{e.position ?? '—'}</td>
                         <td className="px-4 py-2 text-right tabular-nums">{money(e.basic_salary)}</td>
-                        <td className="px-4 py-2 text-right tabular-nums">{money(Number(e.taxable_allowance) + Number(e.non_taxable_allowance))}</td>
+                        <td className="px-4 py-2 text-right tabular-nums">{money(e.non_taxable_allowance)}</td>
+                        <td className="px-4 py-2 text-right tabular-nums">{money(e.taxable_allowance)}</td>
                         <td className="px-4 py-2">{e.pension_applies ? 'Yes' : 'No'}</td>
                         <td className="px-4 py-2">{e.bank_account ? `${e.bank_name ?? ''} ${e.bank_account}` : <span className="text-amber-700 text-xs">Missing</span>}</td>
                         <td className="px-2"><button onClick={() => setEditing(e)} className="p-1.5 text-slate-400 hover:text-slate-700"><Pencil className="w-4 h-4" /></button></td>
@@ -213,10 +219,10 @@ function EmployeeModal({ employee, people, onClose, onSaved }: {
         </div>
         <div className="grid sm:grid-cols-3 gap-3">
           <Input label="Basic salary (monthly) *" inputMode="decimal" value={f.basic_salary} onChange={set('basic_salary')} />
-          <Input label="Taxable allowance" inputMode="decimal" value={f.taxable_allowance} onChange={set('taxable_allowance')} />
-          <Input label="Tax-free allowance" inputMode="decimal" value={f.non_taxable_allowance} onChange={set('non_taxable_allowance')} />
+          <Input label="Transport (tax-free)" inputMode="decimal" value={f.non_taxable_allowance} onChange={set('non_taxable_allowance')} />
+          <Input label="House & other allowance (taxable)" inputMode="decimal" value={f.taxable_allowance} onChange={set('taxable_allowance')} />
         </div>
-        <p className="text-xs text-slate-500">Tax-free allowance: only the part the law exempts (e.g. transport within the limit). Anything above it goes in taxable allowance.</p>
+        <p className="text-xs text-slate-500">Transport is tax-free only up to the legal limit; anything above it goes in the taxable allowance.</p>
         <div className="grid sm:grid-cols-2 gap-3">
           <Input label="TIN" value={f.tin} onChange={set('tin')} />
           <Input label="Pension number" value={f.pension_number} onChange={set('pension_number')} />

@@ -13,6 +13,7 @@
  * rule as the expense register, so the two always agree.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { ethMonthPeriod, runLabel } from '@/types/payroll'
 
 const ADDIS_OFFSET_MS = 3 * 60 * 60 * 1000
 const round2 = (n: number) => Math.round(n * 100) / 100
@@ -223,7 +224,7 @@ export function summarise(period: Period, raw: RawData): TaxReport {
       const rows: PayrollTaxRow[] = (raw.payroll ?? [])
         .slice().sort((a, b) => a.year - b.year || a.month - b.month)
         .map((r) => ({
-          month: `${r.year}-${String(r.month).padStart(2, '0')}`, employees: null,
+          month: runLabel(r), employees: null,
           gross: Number(r.total_gross), tax: Number(r.total_tax),
           pension_employee: Number(r.total_pension_employee), pension_employer: Number(r.total_pension_employer),
         }))
@@ -255,14 +256,14 @@ export async function buildTaxReport(admin: SupabaseClient, period: Period): Pro
     admin.from('chart_of_accounts').select('code, name'),
   ])
   for (const r of [inv, rec, pay, dec, col, acc]) if (r.error) throw new Error(r.error.message)
-  // Payroll is dated by its month; empty before migration 0012.
+  // Payroll months are Ethiopian: a run counts in the period its last day falls in.
+  // Empty before migration 0012.
   const runs = await admin.from('payroll_runs')
     .select('year, month, total_gross, total_tax, total_pension_employee, total_pension_employer')
     .eq('status', 'finalized')
-    .gte('year', Number(period.from.slice(0, 4))).lte('year', Number(period.to.slice(0, 4)))
   const inPeriod = (r: { year: number; month: number }) => {
-    const ym = `${r.year}-${String(r.month).padStart(2, '0')}`
-    return ym >= period.from.slice(0, 7) && ym <= period.to.slice(0, 7)
+    const end = ethMonthPeriod(r.year, r.month).to
+    return end >= period.from && end <= period.to
   }
   return summarise(period, {
     payroll: runs.error ? [] : (runs.data ?? []).filter(inPeriod) as RawData['payroll'],
