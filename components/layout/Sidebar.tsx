@@ -97,7 +97,8 @@ export function Sidebar({ userName, userRole, userId }: SidebarProps) {
       <aside
         className={cn(
           // Mobile: fixed overlay, slides in/out
-          'fixed inset-y-0 left-0 z-50 flex flex-col h-screen w-72 transition-transform duration-300 ease-in-out',
+          // h-dvh: the visible height on phones (h-screen hides the bottom behind the browser toolbar)
+          'fixed inset-y-0 left-0 z-50 flex flex-col h-dvh w-72 transition-transform duration-300 ease-in-out',
           // Desktop: static sidebar, always visible
           'lg:static lg:w-60 lg:translate-x-0 lg:shrink-0',
           open ? 'translate-x-0' : '-translate-x-full',
@@ -155,7 +156,7 @@ export function Sidebar({ userName, userRole, userId }: SidebarProps) {
         </nav>
 
         {/* User row */}
-        <div className="px-3 pb-4 pt-3 shrink-0" style={{ borderTop: '1px solid var(--sidebar-border)' }}>
+        <div className="px-3 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] shrink-0" style={{ borderTop: '1px solid var(--sidebar-border)' }}>
           <div className="flex items-center gap-2 px-2 mb-2">
             <div
               className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0"
