@@ -1,16 +1,17 @@
 'use client'
 
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { Download, Printer, UserPlus, CheckCircle2, Ban, Trash2, AlertTriangle } from 'lucide-react'
+import { Download, Printer, UserPlus, CheckCircle2, Ban, Trash2, AlertTriangle, MessageSquareText, Scale } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { formatMoney } from '@/components/finance/shared'
 import { RUN_STATUS } from '@/components/payroll/PayrollModule'
 import { PAYMENT_STATUS_LABELS, type PaymentStatus } from '@/types/finance'
 import {
-  payrollTotals, runLabel, type PayrollLine, type PayrollRun, type PayrollSettings,
+  payrollTotals, runLabel, pct, payslipNotes, bracketsMatchProclamation, taxBand, FIELD_NOTES, TAX_LAW, PROCLAMATION_BRACKETS,
+  type PayrollLine, type PayrollRun, type PayrollSettings,
 } from '@/types/payroll'
 
 type Cell = string | number | null | undefined
@@ -56,6 +57,8 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
   const [lines, setLines] = useState(initialLines)
   const [busy, setBusy] = useState(false)
   const draft = run.status === 'draft'
+  const [open, setOpen] = useState<Record<string, boolean>>({})
+  const lawOk = bracketsMatchProclamation(settings.tax_brackets)
   const totals = payrollTotals(lines)
   const tag = `${run.year}-${String(run.month).padStart(2, '0')}`
 
@@ -131,6 +134,13 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
           hint={settings.deduct_employer_pension ? 'Gross (both pension shares come out of pay)' : 'Gross + employer pension'} />
       </div>
 
+      {!lawOk && (
+        <p className="flex items-center gap-1.5 text-xs text-red-700 bg-red-50 rounded-lg px-3 py-2">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          The income tax brackets in the payroll settings are not the {TAX_LAW.name} {TAX_LAW.rates} rates. Fix payroll_settings before finalising.
+        </p>
+      )}
+
       {noBank.length > 0 && (
         <p className="flex items-center gap-1.5 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> No bank account for {noBank.map((l) => l.full_name).join(', ')}: add it on the employee (Employees tab).
@@ -162,7 +172,9 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
               <tr className="text-xs text-slate-500 text-left border-b border-slate-100">
                 <th className="px-3 py-2 font-medium sticky left-0 bg-white">Employee</th>
                 <th className="px-3 py-2 font-medium text-right">Basic</th>
-                {EDITABLE.map((c) => <th key={c.key} className="px-2 py-2 font-medium text-right whitespace-nowrap">{c.label}</th>)}
+                {EDITABLE.map((c) => (
+                  <th key={c.key} title={FIELD_NOTES[c.key]} className="px-2 py-2 font-medium text-right whitespace-nowrap cursor-help underline decoration-dotted decoration-slate-300 underline-offset-2">{c.label}</th>
+                ))}
                 <th className="px-3 py-2 font-medium text-right">Gross</th>
                 <th className="px-3 py-2 font-medium text-right">Tax</th>
                 <th className="px-3 py-2 font-medium text-right">Pension 7%</th>
@@ -173,12 +185,17 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {lines.map((l) => (
-                <tr key={l.id}>
+                <Fragment key={l.id}>
+                <tr>
                   <td className="px-3 py-1.5 sticky left-0 bg-white">
                     <span className="block font-medium whitespace-nowrap">{l.full_name}</span>
                     <span className="block text-xs text-slate-400">
                       {l.position ? `${l.position} · ` : ''}
                       <a href={`/payroll-print/${run.id}?employee=${l.employee_id}`} target="_blank" rel="noreferrer" className="hover:underline">payslip</a>
+                      {' · '}
+                      <button type="button" onClick={() => setOpen((o) => ({ ...o, [l.id]: !o[l.id] }))} className="inline-flex items-center gap-0.5 hover:underline">
+                        <MessageSquareText className="w-3 h-3" /> {open[l.id] ? 'hide' : 'how'}
+                      </button>
                     </span>
                   </td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{money(l.basic_salary)}</td>
@@ -195,7 +212,7 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
                     </td>
                   ))}
                   <td className="px-3 py-1.5 text-right tabular-nums">{money(l.gross)}</td>
-                  <td className="px-3 py-1.5 text-right tabular-nums">{money(l.income_tax)}</td>
+                  <td className="px-3 py-1.5 text-right tabular-nums" title={`${TAX_LAW.short} ${TAX_LAW.rates}: band ${taxBand(Number(l.taxable_income), settings.tax_brackets).label}`}>{money(l.income_tax)}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{money(l.pension_employee)}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{money(l.pension_employer)}</td>
                   <td className={cn('px-3 py-1.5 text-right tabular-nums font-semibold', Number(l.net_pay) < 0 && 'text-red-600')}>{money(l.net_pay)}</td>
@@ -203,6 +220,16 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
                     <td className="px-1"><button onClick={() => remove(l)} className="p-1.5 text-slate-300 hover:text-red-600" title="Remove from this payroll"><Trash2 className="w-4 h-4" /></button></td>
                   )}
                 </tr>
+                {open[l.id] && (
+                  <tr className="bg-slate-50">
+                    <td colSpan={EDITABLE.length + 7 + (draft ? 1 : 0)} className="px-3 py-2">
+                      <ul className="text-xs text-slate-600 space-y-0.5 list-disc pl-4">
+                        {payslipNotes(l, settings).map((n) => <li key={n}>{n}</li>)}
+                      </ul>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
             </tbody>
             <tfoot>
@@ -220,12 +247,38 @@ export function PayrollRunView({ run, initialLines, settings, requests }: {
           </table>
         </div>
       </div>
-      <p className="text-xs text-slate-500">
-        Basic is prorated by days worked ÷ {settings.days_basis}. Income tax uses the monthly brackets in the payroll settings
-        (top rate {Math.round((settings.tax_brackets.at(-1)?.rate ?? 0) * 100)}% above {money(settings.tax_brackets.at(-2)?.upto ?? 0)});
-        pension is {settings.employee_pension_rate * 100}% + {settings.employer_pension_rate * 100}% on the basic earned
-        {settings.deduct_employer_pension ? ', and both shares are deducted from net pay (company practice).' : '; the 11% is paid by the company.'}
-      </p>
+      <div className="bg-white rounded-xl border border-slate-200 p-4 text-xs text-slate-600 space-y-2">
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+          <Scale className="w-4 h-4" /> How the amounts follow the law
+        </h3>
+        <p>
+          Income tax: {TAX_LAW.name}, {TAX_LAW.rates}, for employment income from 8 July 2025 (Hamle 1, 2017 E.C.).
+          Tax = taxed salary × rate − deduction for its band:
+        </p>
+        <table className="tabular-nums">
+          <tbody>
+            {PROCLAMATION_BRACKETS.map((b, i) => {
+              const from = i === 0 ? 0 : (PROCLAMATION_BRACKETS[i - 1].upto ?? 0) + 1
+              return (
+                <tr key={i}>
+                  <td className="pr-4">{b.upto == null ? `Over ${money(from - 1).replace('.00', '')}` : `${money(from).replace('.00', '')} – ${money(b.upto).replace('.00', '')}`}</td>
+                  <td className="pr-4 text-right">{Math.round(b.rate * 100)}%</td>
+                  <td className="text-right">− {money(b.deduct)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        <ul className="list-disc pl-4 space-y-0.5">
+          {EDITABLE.map((c) => <li key={c.key}><b>{c.label}:</b> {FIELD_NOTES[c.key]}</li>)}
+          <li>
+            <b>Pension:</b> {pct(settings.employee_pension_rate)}% and {pct(settings.employer_pension_rate)}% on the basic salary earned (allowances excluded).
+            {settings.deduct_employer_pension ? ' Both are deducted from pay (company practice; by the pension law the 11% is a company cost).' : ' The 11% is paid by the company.'}
+          </li>
+          <li><b>Paying:</b> salaries over {money(TAX_LAW.cashLimitAmount)} must go by bank transfer or cheque, not cash ({TAX_LAW.short} {TAX_LAW.cashLimit}).</li>
+        </ul>
+        <p className="text-slate-400">Click <b>how</b> beside a name to see each employee&apos;s amounts worked out.</p>
+      </div>
     </div>
   )
 }

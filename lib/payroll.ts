@@ -6,7 +6,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { financeAdminClient, createPaymentRequest, logEvent } from '@/lib/finance-actions'
 import {
-  computePayslip, payrollTotals, runLabel, ethMonthPeriod, DEFAULT_PAYROLL_SETTINGS,
+  computePayslip, payrollTotals, runLabel, ethMonthPeriod, DEFAULT_PAYROLL_SETTINGS, TAX_LAW, bracketsMatchProclamation,
   type PayrollSettings, type PayrollLine, type PayrollRun, type Employee, type TaxBracket,
 } from '@/types/payroll'
 
@@ -228,6 +228,16 @@ export async function finalizeRun(runId: string, userId: string): Promise<Result
   if (!lines?.length) return fail(400, 'The payroll has no employees.')
   const negative = lines.filter((l) => Number(l.net_pay) < 0)
   if (negative.length) return fail(400, `Net pay is below zero for ${negative.map((l) => l.full_name).join(', ')}: reduce the deductions.`)
+  // Income tax must follow the proclamation's Art. 11 rates, and every line
+  // must have been worked out with them.
+  const settings = await loadPayrollSettings(db)
+  if (!bracketsMatchProclamation(settings.tax_brackets)) {
+    return fail(400, `The income tax brackets in the payroll settings are not the ${TAX_LAW.short} ${TAX_LAW.rates} rates. Fix them before finalising.`)
+  }
+  const stale = lines.filter((l) => computePayslip(l as PayrollLine, settings).income_tax !== Number(l.income_tax))
+  if (stale.length) {
+    return fail(400, `Income tax for ${stale.map((l) => l.full_name).join(', ')} was worked out with other rates: change and re-save any amount on the line to recalculate it.`)
+  }
   const missingBank = lines.filter((l) => Number(l.net_pay) > 0 && !l.bank_account)
   const t = await refreshTotals(db, runId)
   const label = runLabel(run)
@@ -244,10 +254,10 @@ export async function finalizeRun(runId: string, userId: string): Promise<Result
       made.push(pr.id)
       return pr.id
     }
-    const net = await raise(t.total_net, `Payroll ${label} – net salaries (${n} employee${n === 1 ? '' : 's'})`, '600001001',
+    const net = await raise(t.total_net, `Payroll ${label} – net salaries (${n} employee${n === 1 ? '' : 's'}); pay by bank transfer (${TAX_LAW.short} ${TAX_LAW.cashLimit})`, '600001001',
       { payroll: label, part: 'net', employees: n, missing_bank_account: missingBank.map((l) => l.full_name) })
-    const tax = await raise(t.total_tax, `Payroll ${label} – employment income tax (pay to the tax office by the end of the next month)`, '600001001',
-      { payroll: label, part: 'income_tax' })
+    const tax = await raise(t.total_tax, `Payroll ${label} – employment income tax withheld at the ${TAX_LAW.short} ${TAX_LAW.rates.split(' (')[0]} rates (pay to the tax office by the end of the next month)`, '600001001',
+      { payroll: label, part: 'income_tax', law: `${TAX_LAW.name}, ${TAX_LAW.rates}` })
     const pension = await raise(r2(t.total_pension_employee + t.total_pension_employer),
       `Payroll ${label} – pension: ${fmt(t.total_pension_employee)} (7%) + ${fmt(t.total_pension_employer)} (11%) (pay to the pension agency)`,
       '600002001', { payroll: label, part: 'pension', employee: t.total_pension_employee, employer: t.total_pension_employer })

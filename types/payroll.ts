@@ -11,19 +11,107 @@ export interface PayrollSettings {
   deduct_employer_pension: boolean
 }
 
+// ── The law the payroll follows ─────────────────────────────────────────────
+/** Income Tax (Amendment) Proclamation No. 1395/2017 (Federal Negarit Gazette No. 64, 1 Sept 2025). */
+export const TAX_LAW = {
+  short: 'Proc. 1395/2017',
+  name: 'Income Tax (Amendment) Proclamation No. 1395/2017',
+  rates: 'Art. 11 (employment income tax rates)',
+  cashLimit: 'Art. 81 (method of payment)',
+  /** Applies to employment income derived from 8 July 2025 (Hamle 1, 2017 E.C.). */
+  effective: '2025-07-08',
+  /** Payments over this must go by cheque, bank transfer or an NBE-authorised payment system (Art. 81). */
+  cashLimitAmount: 50_000,
+} as const
+
+/** Monthly employment income tax rates, Art. 11 of Proc. 1395/2017. */
+export const PROCLAMATION_BRACKETS: TaxBracket[] = [
+  { upto: 2000, rate: 0, deduct: 0 },
+  { upto: 4000, rate: 0.15, deduct: 300 },
+  { upto: 7000, rate: 0.2, deduct: 500 },
+  { upto: 10000, rate: 0.25, deduct: 850 },
+  { upto: 14000, rate: 0.3, deduct: 1350 },
+  { upto: null, rate: 0.35, deduct: 2050 },
+]
+
+/** True when the brackets in use are the Art. 11 rates (same bands, rates and deductions). */
+export function bracketsMatchProclamation(b: TaxBracket[]): boolean {
+  const key = (x: TaxBracket[]) => JSON.stringify([...x]
+    .sort((p, q) => (p.upto ?? Infinity) - (q.upto ?? Infinity))
+    .map((t) => [t.upto ?? null, Number(t.rate), Number(t.deduct)]))
+  return key(b) === key(PROCLAMATION_BRACKETS)
+}
+
+/** "2,001 – 4,000 at 15%" for the band an amount falls in. */
+export function taxBand(taxable: number, brackets: TaxBracket[]): { label: string; rate: number; deduct: number } {
+  const sorted = [...brackets].sort((a, b) => (a.upto ?? Infinity) - (b.upto ?? Infinity))
+  const i = Math.max(0, sorted.findIndex((b) => b.upto == null || taxable <= b.upto))
+  const band = sorted[i]
+  const from = i === 0 ? 0 : (sorted[i - 1].upto ?? 0) + 1
+  const n = (v: number) => v.toLocaleString('en-US')
+  const label = band.upto == null ? `over ${n(from - 1)}` : `${n(from)} – ${n(band.upto)}`
+  return { label: `${label} at ${Math.round(band.rate * 100)}%`, rate: band.rate, deduct: band.deduct }
+}
+
+/** What an amount you enter on the payroll is, under the proclamation. */
+export const FIELD_NOTES: Record<string, string> = {
+  days_worked: 'Days employed in the month. Basic salary is paid for these days ÷ 30.',
+  non_taxable_allowance: 'Transport allowance: exempt from employment income tax only up to the limit set by the income tax regulation. Put any part above the limit in "House & other".',
+  taxable_allowance: `House, position and other allowances: employment income, taxed with the salary at the ${TAX_LAW.short} ${TAX_LAW.rates.split(' (')[0]} rates.`,
+  overtime: `Overtime is employment income: added to the taxed salary for the month it is paid (${TAX_LAW.short} ${TAX_LAW.rates.split(' (')[0]}).`,
+  other_taxable: `Bonus, commission or any other pay for the month: employment income, taxed with the salary (${TAX_LAW.short} ${TAX_LAW.rates.split(' (')[0]}).`,
+  advance_deduction: 'Salary advance recovered this month. It is not taxed again and does not change the income tax; it only lowers net pay.',
+  other_deduction: 'Other deductions agreed with the employee (loans, penalties, etc.). They do not lower the taxed salary.',
+}
+
+/** 0.07 → 7 (no floating-point tail). */
+export const pct = (rate: number) => Math.round(Number(rate) * 10000) / 100
+
+const fmt2 = (n: number) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+/**
+ * The comments for one employee's payroll line: how each amount was worked
+ * out and which rule of the proclamation it follows.
+ */
+export function payslipNotes(l: PayrollInputs & PayrollResult, s: PayrollSettings): string[] {
+  const notes: string[] = []
+  const art = `${TAX_LAW.short} ${TAX_LAW.rates.split(' (')[0]}`
+  if (Number(l.days_worked) < s.days_basis) {
+    notes.push(`Basic salary ${fmt2(l.basic_salary)} × ${l.days_worked}/${s.days_basis} days = ${fmt2(l.basic_earned)}.`)
+  }
+  const parts = [['basic', l.basic_earned], ['house & other', l.taxable_allowance], ['overtime', l.overtime], ['other taxable', l.other_taxable]]
+    .filter(([, v]) => Number(v) > 0) as [string, number][]
+  notes.push(`Taxed salary ${fmt2(l.taxable_income)} = ${parts.map(([k, v]) => `${k} ${fmt2(v)}`).join(' + ') || '0'}`
+    + (Number(l.non_taxable_allowance) > 0 ? `; transport ${fmt2(l.non_taxable_allowance)} is left out as tax-free.` : '.'))
+  if (Number(l.taxable_income) <= 0) {
+    notes.push(`Income tax 0: nothing taxable (${art}).`)
+  } else {
+    const b = taxBand(Number(l.taxable_income), s.tax_brackets)
+    notes.push(b.rate === 0
+      ? `Income tax 0: ${fmt2(l.taxable_income)} is in the ${b.label} band (${art}).`
+      : `Income tax ${fmt2(l.income_tax)} = ${fmt2(l.taxable_income)} × ${Math.round(b.rate * 100)}% − ${fmt2(b.deduct)} (band ${b.label}, ${art}).`)
+  }
+  if (l.pension_applies) {
+    notes.push(`Pension ${pct(s.employee_pension_rate)}% = ${fmt2(l.pension_employee)} and ${pct(s.employer_pension_rate)}% = ${fmt2(l.pension_employer)}, on the basic salary earned only (allowances excluded).`
+      + (s.deduct_employer_pension ? ` Both are deducted from pay (company practice; by the pension law the ${pct(s.employer_pension_rate)}% is a company cost).` : ` The ${pct(s.employer_pension_rate)}% is paid by the company.`))
+  } else {
+    notes.push('No pension: not covered by the pension scheme.')
+  }
+  if (Number(l.advance_deduction) + Number(l.other_deduction) > 0) {
+    notes.push(`Advance and other deductions ${fmt2(Number(l.advance_deduction) + Number(l.other_deduction))} come off net pay only; the income tax is unchanged.`)
+  }
+  if (Number(l.net_pay) > TAX_LAW.cashLimitAmount) {
+    notes.push(`Net pay is over ${fmt2(TAX_LAW.cashLimitAmount)}: it must be paid by bank transfer or cheque, not cash (${TAX_LAW.short} ${TAX_LAW.cashLimit.split(' (')[0]}).`)
+  }
+  return notes
+}
+
 export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = {
   employee_pension_rate: 0.07,
   employer_pension_rate: 0.11,
   days_basis: 30,
   deduct_employer_pension: true,
-  tax_brackets: [
-    { upto: 2000, rate: 0, deduct: 0 },
-    { upto: 4000, rate: 0.15, deduct: 300 },
-    { upto: 7000, rate: 0.2, deduct: 500 },
-    { upto: 10000, rate: 0.25, deduct: 850 },
-    { upto: 14000, rate: 0.3, deduct: 1350 },
-    { upto: null, rate: 0.35, deduct: 2050 },
-  ],
+  tax_brackets: PROCLAMATION_BRACKETS,
 }
 
 export interface Employee {

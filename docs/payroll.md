@@ -42,6 +42,26 @@ allowances, TIN, pension number, bank and account number, start date.
 The **Tax reports** page shows, per month, the income tax and pension to
 remit from the finalised payroll.
 
+## The law it follows
+
+Income tax uses the monthly rates of the **Income Tax (Amendment)
+Proclamation No. 1395/2017** (Federal Negarit Gazette No. 64, 1 September
+2025), Art. 11, which apply to employment income from 8 July 2025
+(Hamle 1, 2017 E.C.). The app refuses to finalise a payroll if the brackets
+in `payroll_settings` differ from those rates, or if a line was worked out
+with other rates.
+
+Every amount carries a comment saying how it follows the law:
+
+- the column headings on the payroll, and the employee form, explain how
+  each amount is treated (taxed or tax-free, part of the pension base or not);
+- the employee form previews a full month's pay with its comments;
+- **how** beside each employee lists the working: taxed salary, the tax band
+  and formula (taxed salary × rate − deduction), pension, deductions, and a
+  reminder that pay over 50,000 must go by bank transfer or cheque (Art. 81);
+- payslips print the same comments, and the payroll sheet notes the rates;
+- the income tax payment request names the proclamation and article.
+
 ## How it is calculated
 
 | | |

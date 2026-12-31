@@ -10,7 +10,10 @@ import { Modal } from '@/components/ui/modal'
 import { Button } from '@/components/ui/button'
 import { Input, Select, Textarea } from '@/components/ui/input'
 import { formatMoney } from '@/components/finance/shared'
-import { runLabel, gregToEth, ETH_MONTHS, type Employee, type PayrollRun } from '@/types/payroll'
+import {
+  runLabel, gregToEth, ETH_MONTHS, computePayslip, payslipNotes, FIELD_NOTES, DEFAULT_PAYROLL_SETTINGS,
+  type Employee, type PayrollRun, type PayrollSettings,
+} from '@/types/payroll'
 
 export const RUN_STATUS: Record<string, { label: string; cls: string }> = {
   draft: { label: 'Draft', cls: 'bg-amber-50 text-amber-700' },
@@ -25,11 +28,12 @@ async function send(url: string, method: string, body: unknown) {
   return d
 }
 
-export function PayrollModule({ setupError, initialRuns, initialEmployees, people }: {
+export function PayrollModule({ setupError, initialRuns, initialEmployees, people, settings = DEFAULT_PAYROLL_SETTINGS }: {
   setupError: string | null
   initialRuns: PayrollRun[]
   initialEmployees: Employee[]
   people: { id: string; name: string }[]
+  settings?: PayrollSettings
 }) {
   const router = useRouter()
   const [tab, setTab] = useState<'runs' | 'employees'>(initialEmployees.length ? 'runs' : 'employees')
@@ -171,7 +175,7 @@ export function PayrollModule({ setupError, initialRuns, initialEmployees, peopl
       )}
 
       {editing && (
-        <EmployeeModal employee={editing === 'new' ? null : editing} people={people} onClose={() => setEditing(null)}
+        <EmployeeModal employee={editing === 'new' ? null : editing} people={people} settings={settings} onClose={() => setEditing(null)}
           onSaved={(e) => {
             setEmployees((list) => [...list.filter((x) => x.id !== e.id), e].sort((a, b) => a.full_name.localeCompare(b.full_name)))
             setEditing(null)
@@ -183,8 +187,9 @@ export function PayrollModule({ setupError, initialRuns, initialEmployees, peopl
 
 const money = (n: number) => formatMoney(Number(n)).replace(' ETB', '')
 
-function EmployeeModal({ employee, people, onClose, onSaved }: {
-  employee: Employee | null; people: { id: string; name: string }[]; onClose: () => void; onSaved: (e: Employee) => void
+function EmployeeModal({ employee, people, settings, onClose, onSaved }: {
+  employee: Employee | null; people: { id: string; name: string }[]; settings: PayrollSettings
+  onClose: () => void; onSaved: (e: Employee) => void
 }) {
   const e = employee
   const [f, setF] = useState({
@@ -222,7 +227,8 @@ function EmployeeModal({ employee, people, onClose, onSaved }: {
           <Input label="Transport (tax-free)" inputMode="decimal" value={f.non_taxable_allowance} onChange={set('non_taxable_allowance')} />
           <Input label="House & other allowance (taxable)" inputMode="decimal" value={f.taxable_allowance} onChange={set('taxable_allowance')} />
         </div>
-        <p className="text-xs text-slate-500">Transport is tax-free only up to the legal limit; anything above it goes in the taxable allowance.</p>
+        <p className="text-xs text-slate-500">{FIELD_NOTES.non_taxable_allowance}</p>
+        <PayPreview f={f} settings={settings} />
         <div className="grid sm:grid-cols-2 gap-3">
           <Input label="TIN" value={f.tin} onChange={set('tin')} />
           <Input label="Pension number" value={f.pension_number} onChange={set('pension_number')} />
@@ -246,5 +252,31 @@ function EmployeeModal({ employee, people, onClose, onSaved }: {
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** A full month's pay for the amounts being entered, with the comments on how each follows the proclamation. */
+function PayPreview({ f, settings }: {
+  f: { basic_salary: string | number; taxable_allowance: string | number; non_taxable_allowance: string | number; pension_applies: boolean }
+  settings: PayrollSettings
+}) {
+  const num = (v: string | number) => Number(String(v).replace(/,/g, '')) || 0
+  if (!(num(f.basic_salary) > 0)) return null
+  const inputs = {
+    basic_salary: num(f.basic_salary), days_worked: settings.days_basis, taxable_allowance: num(f.taxable_allowance),
+    non_taxable_allowance: num(f.non_taxable_allowance), overtime: 0, other_taxable: 0, advance_deduction: 0, other_deduction: 0,
+    pension_applies: f.pension_applies,
+  }
+  const p = computePayslip(inputs, settings)
+  const m = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return (
+    <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-600">
+      <p className="font-medium text-slate-700 mb-1">
+        A full month: gross {m(p.gross)} · income tax {m(p.income_tax)} · net pay {m(p.net_pay)}
+      </p>
+      <ul className="list-disc pl-4 space-y-0.5">
+        {payslipNotes({ ...inputs, ...p }, settings).map((n) => <li key={n}>{n}</li>)}
+      </ul>
+    </div>
   )
 }

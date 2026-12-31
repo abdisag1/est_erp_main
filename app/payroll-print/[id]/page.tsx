@@ -3,7 +3,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { financeAdminClient } from '@/lib/finance-actions'
 import { SALES_ROLES } from '@/lib/finance-sales'
 import { loadPayrollSettings } from '@/lib/payroll'
-import { payrollTotals, runLabel, runPeriodLabel, type PayrollLine, type PayrollRun, type PayrollSettings } from '@/types/payroll'
+import { payrollTotals, runLabel, pct, runPeriodLabel, payslipNotes, TAX_LAW, type PayrollLine, type PayrollRun, type PayrollSettings } from '@/types/payroll'
 import { PrintButton } from './PrintButton'
 
 export const metadata = { title: 'Payroll' }
@@ -104,8 +104,8 @@ function Sheet({ doc, lines, r, settings }: {
               </tr>
               <tr>
                 <th className={th}>Income Tax</th>
-                <th className={th}>Pension {settings.employee_pension_rate * 100}%</th>
-                <th className={th}>Pension {settings.employer_pension_rate * 100}%</th>
+                <th className={th}>Pension {pct(settings.employee_pension_rate)}%</th>
+                <th className={th}>Pension {pct(settings.employer_pension_rate)}%</th>
                 {hasOther && <th className={th}>Advance &amp; Other</th>}
               </tr>
             </>
@@ -183,7 +183,12 @@ function Sheet({ doc, lines, r, settings }: {
         </tbody>
       </table>
 
-      <div className="grid grid-cols-3 gap-10 mt-12 text-[13px]">
+      <p className="mt-3 text-[11px] text-slate-600">
+        Income tax withheld at the monthly rates of the {TAX_LAW.name}, {TAX_LAW.rates}: taxed salary × rate − band deduction.
+        Transport allowance is left out of the taxed salary as tax-free. Pension is on the basic salary earned.
+      </p>
+
+      <div className="grid grid-cols-3 gap-10 mt-10 text-[13px]">
         {[['Prepared By', r.preparer?.name ?? ''], ['Checked By', ''], ['Issued By', '']].map(([title, name]) => (
           <div key={title} className="space-y-3">
             <p className="font-bold">{title}</p>
@@ -241,8 +246,8 @@ function Payslip({ l, r, settings }: { l: PayrollLine; r: PayrollRun; settings: 
           <thead><tr><th className="text-left text-xs uppercase text-slate-500 pb-1" colSpan={2}>Deductions</th></tr></thead>
           <tbody>
             <Row k={`Income tax (on ${money(l.taxable_income)})`} v={l.income_tax} />
-            <Row k={`Pension (${settings.employee_pension_rate * 100}%)`} v={l.pension_employee} />
-            {employer > 0 && <Row k={`Pension (${settings.employer_pension_rate * 100}%)`} v={employer} />}
+            <Row k={`Pension (${pct(settings.employee_pension_rate)}%)`} v={l.pension_employee} />
+            {employer > 0 && <Row k={`Pension (${pct(settings.employer_pension_rate)}%)`} v={employer} />}
             <Row k="Salary advance" v={l.advance_deduction} />
             <Row k="Other deductions" v={l.other_deduction} />
             <Row k="Total deductions" v={Number(l.income_tax) + Number(l.pension_employee) + employer + Number(l.advance_deduction) + Number(l.other_deduction)} strong />
@@ -257,6 +262,13 @@ function Payslip({ l, r, settings }: { l: PayrollLine; r: PayrollRun; settings: 
       {!settings.deduct_employer_pension && Number(l.pension_employer) > 0 && (
         <p className="text-xs text-slate-500 mt-2">Employer pension contribution (paid by the company): ETB {money(l.pension_employer)}</p>
       )}
+
+      <div className="mt-5">
+        <p className="text-xs uppercase text-slate-500 mb-1">How this was worked out</p>
+        <ul className="text-xs text-slate-600 list-disc pl-4 space-y-0.5">
+          {payslipNotes(l, settings).map((n) => <li key={n}>{n}</li>)}
+        </ul>
+      </div>
 
       <div className="grid grid-cols-2 gap-8 mt-12 text-xs text-slate-500">
         <p className="border-t border-slate-300 pt-1">Prepared by</p>
